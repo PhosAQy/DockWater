@@ -6,19 +6,13 @@ struct ControlPopoverView: View {
     @ObservedObject var settings: SettingsStore
     @ObservedObject var state: AppStatusModel
     @ObservedObject var updater: UpdaterController
-    var onRequestAX: () -> Void
-    var onRetryAX: () -> Void
-    var onCalibrationChange: () -> Void
-    var onEditVisuals: () -> Void
     var onCheckUpdates: () -> Void
-    var onRestart: () -> Void
     var onQuit: () -> Void
 
-    @State private var showCalibration = false
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     private var appVersion: String {
-        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.6"
         return "v\(short)"
     }
 
@@ -34,7 +28,7 @@ struct ControlPopoverView: View {
                             .font(.system(size: 10).monospacedDigit())
                             .foregroundStyle(.tertiary)
                     }
-                    Text(settings.demoMode ? "试音波形预览中" : state.audioStatus.label)
+                    Text(state.audioStatus.label)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
@@ -47,94 +41,69 @@ struct ControlPopoverView: View {
 
             Divider()
 
-            // Quick mode toggles
-            VStack(alignment: .leading, spacing: 6) {
-                Toggle("试音预览（无音乐时调效果）", isOn: $settings.demoMode)
-                    .font(.system(size: 12))
-                Toggle("无声时自动隐退", isOn: $settings.autoFadeWhenSilent)
-                    .font(.system(size: 12))
-            }
+            // Style selector (extensible; currently Ocean Wave only)
+            VStack(alignment: .leading, spacing: 7) {
+                Text("样式")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
 
-            Divider()
-
-            // Essential aesthetic sliders
-            VStack(alignment: .leading, spacing: 8) {
-                SliderRow(title: "浓度", value: $settings.opacity, range: 0.18...1.0, format: "%.2f")
-                SliderRow(title: "立体声倾斜", value: $settings.stereoWeight, range: 0.0...1.5, format: "%.2f")
-                SliderRow(title: "频段起伏", value: $settings.freqWeight, range: 0.0...1.5, format: "%.2f")
-                SliderRow(title: "阻尼柔度", value: $settings.smoothness, range: 0.0...1.0, format: "%.2f")
-            }
-
-            Divider()
-
-            // Dock alignment status + quick style config editor
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(dockStatusTitle)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                        Text(state.dockSizeText)
-                            .font(.system(size: 10).monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                    }
-                    Spacer()
-                    switch state.trackingState {
-                    case .needsPermission:
-                        Button("打开设置") {
-                            onRequestAX()
-                        }
-                        .controlSize(.small)
-                    case .axNodeUnavailable:
-                        Button("重试") {
-                            onRetryAX()
-                        }
-                        .controlSize(.small)
-                    case .exactAX:
-                        EmptyView()
-                    }
-                }
-
-                HStack(spacing: 8) {
-                    Button("编辑样式配置") {
-                        onEditVisuals()
-                    }
-                    .controlSize(.small)
-
-                    Button("检查更新") {
-                        onCheckUpdates()
-                    }
-                    .disabled(!updater.canCheckForUpdates)
-                    .controlSize(.small)
-                }
-
-                DisclosureGroup("位置微调", isExpanded: $showCalibration) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        SliderRow(title: "宽度", value: $settings.widthAdjust, range: -300...300, format: "%.0f pt")
-                            .onChange(of: settings.widthAdjust) { onCalibrationChange() }
-                        SliderRow(title: "高度", value: $settings.heightAdjust, range: -30...30, format: "%.0f pt")
-                            .onChange(of: settings.heightAdjust) { onCalibrationChange() }
-                        SliderRow(title: "垂直", value: $settings.yOffsetAdjust, range: -20...20, format: "%.0f pt")
-                            .onChange(of: settings.yOffsetAdjust) { onCalibrationChange() }
-                        SliderRow(title: "圆角", value: $settings.cornerRadius, range: 8...34, format: "%.0f pt")
-                            .onChange(of: settings.cornerRadius) { onCalibrationChange() }
-                        HStack {
+                ForEach(VisualStyle.allCases) { style in
+                    Button {
+                        settings.selectedStyle = style
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "water.waves")
+                                .font(.system(size: 12))
+                                .foregroundStyle(settings.selectedStyle == style ? Color.accentColor : Color.secondary)
+                            Text(style.displayName)
+                                .font(.system(size: 12, weight: settings.selectedStyle == style ? .medium : .regular))
+                                .foregroundStyle(.primary)
                             Spacer()
-                            Button("重置微调") {
-                                settings.resetCalibration()
-                                onCalibrationChange()
+                            if settings.selectedStyle == style {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Color.accentColor)
                             }
-                            .controlSize(.small)
                         }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(settings.selectedStyle == style ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.06))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(settings.selectedStyle == style ? Color.accentColor.opacity(0.35) : Color.clear, lineWidth: 1)
+                        )
                     }
-                    .padding(.top, 4)
+                    .buttonStyle(.plain)
                 }
-                .font(.system(size: 12))
             }
+
+            // Check for updates
+            Button {
+                onCheckUpdates()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 11))
+                    Text("检查更新")
+                        .font(.system(size: 12))
+                    Spacer()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.secondary.opacity(0.08))
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(!updater.canCheckForUpdates)
 
             Divider()
 
-            // Footer
+            // Minimal footer
             HStack {
                 Toggle("开机启动", isOn: $launchAtLogin)
                     .font(.system(size: 11))
@@ -150,10 +119,6 @@ struct ControlPopoverView: View {
                         }
                     }
                 Spacer()
-                Button("重启") {
-                    onRestart()
-                }
-                .controlSize(.small)
                 Button("退出") {
                     onQuit()
                 }
@@ -161,42 +126,9 @@ struct ControlPopoverView: View {
             }
         }
         .padding(14)
-        .frame(width: 288)
+        .frame(width: 240)
         .onAppear {
             launchAtLogin = (SMAppService.mainApp.status == .enabled)
-        }
-    }
-
-    private var dockStatusTitle: String {
-        switch state.trackingState {
-        case .exactAX:
-            return "Dock 定位：实时精准追踪 (AX)"
-        case .needsPermission:
-            return "未检测到辅助功能权限"
-        case .axNodeUnavailable(let reason):
-            return "已授权，但未读到节点：\(reason)"
-        }
-    }
-}
-
-private struct SliderRow: View {
-    let title: String
-    @Binding var value: Double
-    let range: ClosedRange<Double>
-    let format: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text(title)
-                    .font(.system(size: 11))
-                Spacer()
-                Text(String(format: format, value))
-                    .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            Slider(value: $value, in: range)
-                .controlSize(.small)
         }
     }
 }
@@ -225,12 +157,7 @@ final class StatusBarController: NSObject, NSWindowDelegate {
         updater: UpdaterController,
         isLocked: @escaping () -> Bool,
         onShowGate: @escaping () -> Void,
-        onRequestAX: @escaping () -> Void,
-        onRetryAX: @escaping () -> Void,
-        onCalibrationChange: @escaping () -> Void,
-        onEditVisuals: @escaping () -> Void,
         onCheckUpdates: @escaping () -> Void,
-        onRestart: @escaping () -> Void,
         onQuit: @escaping () -> Void
     ) {
         self.isLocked = isLocked
@@ -241,12 +168,7 @@ final class StatusBarController: NSObject, NSWindowDelegate {
             settings: settings,
             state: state,
             updater: updater,
-            onRequestAX: onRequestAX,
-            onRetryAX: onRetryAX,
-            onCalibrationChange: onCalibrationChange,
-            onEditVisuals: onEditVisuals,
             onCheckUpdates: onCheckUpdates,
-            onRestart: onRestart,
             onQuit: onQuit
         )
 
@@ -256,9 +178,8 @@ final class StatusBarController: NSObject, NSWindowDelegate {
         }
 
         // Anchored frameless floating panel positioned directly beneath the menu bar icon.
-        // Avoids macOS 27 NSPopover vertical offset glitches (e.g. negative Y above the menu bar).
         panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 288, height: 360),
+            contentRect: NSRect(x: 0, y: 0, width: 240, height: 220),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -304,7 +225,6 @@ final class StatusBarController: NSObject, NSWindowDelegate {
             button.action = #selector(togglePopover)
         }
 
-        // Observe SwiftUI content size changes (e.g. expanding DisclosureGroup) keeping top edge pinned.
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(panelContentDidResize),
@@ -352,15 +272,13 @@ final class StatusBarController: NSObject, NSWindowDelegate {
         let screen = NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: anchorRect.midX, y: anchorRect.midY)) }) ?? NSScreen.main
 
         activeScreenFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        // Pin top edge right underneath the menu bar bottom edge (or status button bottom, whichever is lower).
         let menuBottom = min(anchorRect.minY, activeScreenFrame.maxY)
         anchorTopY = menuBottom - 6
         anchorMidX = anchorRect.midX
 
-        // Measure SwiftUI layout before placing on screen
         hostingController.view.layoutSubtreeIfNeeded()
         let fit = hostingController.view.fittingSize
-        let targetSize = NSSize(width: max(288, fit.width), height: max(200, fit.height))
+        let targetSize = NSSize(width: max(240, fit.width), height: max(160, fit.height))
         applyFrame(size: targetSize)
 
         panel.makeKeyAndOrderFront(nil)
@@ -370,7 +288,7 @@ final class StatusBarController: NSObject, NSWindowDelegate {
 
     private func repositionPanelKeepingTopPinned() {
         let fit = hostingController.view.fittingSize
-        let targetSize = NSSize(width: max(288, fit.width), height: max(200, fit.height))
+        let targetSize = NSSize(width: max(240, fit.width), height: max(160, fit.height))
         if abs(panel.frame.width - targetSize.width) > 0.5 || abs(panel.frame.height - targetSize.height) > 0.5 {
             applyFrame(size: targetSize)
         }

@@ -100,23 +100,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onShowGate: { [weak self] in
                 self?.gateController?.show()
             },
-            onRequestAX: { [weak self] in
-                self?.dockTracker.requestAccessibilityPermission()
-            },
-            onRetryAX: { [weak self] in
-                self?.dockTracker.refresh(force: true)
-            },
-            onCalibrationChange: { [weak self] in
-                self?.dockTracker.refresh(force: true)
-            },
-            onEditVisuals: { [weak self] in
-                self?.visualConfigLoader.openInEditor()
-            },
             onCheckUpdates: { [weak self] in
+                self?.statusBarController?.closePopover()
                 self?.updater.checkForUpdates()
-            },
-            onRestart: { [weak self] in
-                self?.restartApp()
             },
             onQuit: {
                 NSApp.terminate(nil)

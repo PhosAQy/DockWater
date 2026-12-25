@@ -1,6 +1,18 @@
 import Foundation
 import Combine
 
+enum VisualStyle: String, CaseIterable, Identifiable {
+    case ocean
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .ocean: return "海浪"
+        }
+    }
+}
+
 final class SettingsStore: ObservableObject {
     static let shared = SettingsStore()
 
@@ -8,6 +20,10 @@ final class SettingsStore: ObservableObject {
 
     @Published var isEnabled: Bool {
         didSet { defaults.set(isEnabled, forKey: "isEnabled") }
+    }
+
+    @Published var selectedStyle: VisualStyle {
+        didSet { defaults.set(selectedStyle.rawValue, forKey: "selectedStyle") }
     }
 
     /// Simulated gentle music preview for tuning when nothing is playing.
@@ -60,6 +76,7 @@ final class SettingsStore: ObservableObject {
     private init() {
         defaults.register(defaults: [
             "isEnabled": true,
+            "selectedStyle": VisualStyle.ocean.rawValue,
             "demoMode": false,
             "opacity": 0.72,
             "stereoWeight": 0.85,
@@ -73,6 +90,7 @@ final class SettingsStore: ObservableObject {
         ])
 
         isEnabled = defaults.bool(forKey: "isEnabled")
+        selectedStyle = VisualStyle(rawValue: defaults.string(forKey: "selectedStyle") ?? "") ?? .ocean
         demoMode = defaults.bool(forKey: "demoMode")
         opacity = defaults.double(forKey: "opacity")
         stereoWeight = defaults.double(forKey: "stereoWeight")
