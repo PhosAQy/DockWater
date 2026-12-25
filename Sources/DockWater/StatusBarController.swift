@@ -162,6 +162,9 @@ struct ControlPopoverView: View {
         }
         .padding(14)
         .frame(width: 288)
+        .onAppear {
+            launchAtLogin = (SMAppService.mainApp.status == .enabled)
+        }
     }
 
     private var dockStatusTitle: String {

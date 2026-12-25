@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let settings = SettingsStore.shared
@@ -22,9 +23,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var audioTapRequested = false
 
     private static let audioConfirmedKey = "audioPermissionConfirmed"
+    private static let launchAtLoginConfiguredKey = "hasConfiguredLaunchAtLogin"
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        registerDefaultLaunchAtLoginIfNeeded()
 
         audioEngine.onStatusChange = { [weak self] status in
             guard let self else { return }
@@ -218,6 +221,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.tick()
         }
         renderTimer?.tolerance = 0.002
+    }
+
+    private func registerDefaultLaunchAtLoginIfNeeded() {
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: Self.launchAtLoginConfiguredKey) else { return }
+        defaults.set(true, forKey: Self.launchAtLoginConfiguredKey)
+        if SMAppService.mainApp.status != .enabled {
+            do {
+                try SMAppService.mainApp.register()
+                NSLog("DockWater default launch at login enabled.")
+            } catch {
+                NSLog("DockWater failed to enable launch at login: %@", error.localizedDescription)
+            }
+        }
     }
 
     private func restartApp() {
