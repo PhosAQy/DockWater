@@ -216,10 +216,10 @@ final class DockWaterView: NSView {
             ]
         drawVerticalGradient(ctx: ctx, colors: frontColors, locations: [0.0, 0.46, 1.0])
 
-        // Glossy warm upper meniscus sheen band right inside the thick honey surface
-        let glossRibbon = makeGlossBandPath(heights: frontHeights, thickness: 7.5)
+        // Thick glossy warm upper meniscus sheen band right inside the honey surface
+        let glossRibbon = makeGlossBandPath(heights: frontHeights, thickness: 10.5)
         ctx.addPath(glossRibbon)
-        ctx.setFillColor(NSColor(calibratedRed: 0.99, green: 0.87, blue: 0.52, alpha: 0.34 * alpha).cgColor)
+        ctx.setFillColor(NSColor(calibratedRed: 0.99, green: 0.87, blue: 0.52, alpha: 0.36 * alpha).cgColor)
         ctx.fillPath()
 
         // Slow rising suspended amber air bubbles trapped inside honey
@@ -254,10 +254,10 @@ final class DockWaterView: NSView {
         ctx.restoreGState()
 
         // Thick glossy golden top surface tension meniscus line
-        let crestPath = makeCrestPath(heights: frontHeights, halfStroke: 1.4)
+        let crestPath = makeCrestPath(heights: frontHeights, halfStroke: 1.6)
         ctx.addPath(crestPath)
-        ctx.setStrokeColor(NSColor(calibratedRed: 1.0, green: 0.90, blue: 0.58, alpha: 0.84 * alpha).cgColor)
-        ctx.setLineWidth(2.6)
+        ctx.setStrokeColor(NSColor(calibratedRed: 1.0, green: 0.90, blue: 0.58, alpha: 0.86 * alpha).cgColor)
+        ctx.setLineWidth(3.2)
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
         ctx.strokePath()
