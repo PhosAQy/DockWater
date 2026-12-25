@@ -204,11 +204,17 @@ final class AppStatusModel: ObservableObject {
     @Published var dockSizeText: String = "—"
 }
 
-final class StatusBarController {
+final class StatusBarController: NSObject, NSWindowDelegate {
     private let statusItem: NSStatusItem
-    private let popover: NSPopover
+    private let panel: NSPanel
+    private let hostingController: NSHostingController<AnyView>
     private let isLocked: () -> Bool
     private let onShowGate: () -> Void
+    private var globalClickMonitor: Any?
+    private var localKeyMonitor: Any?
+    private var anchorTopY: CGFloat = 0
+    private var anchorMidX: CGFloat = 0
+    private var activeScreenFrame: NSRect = .zero
 
     init(
         settings: SettingsStore,
@@ -227,8 +233,6 @@ final class StatusBarController {
         self.isLocked = isLocked
         self.onShowGate = onShowGate
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        popover = NSPopover()
-        popover.behavior = .transient
 
         let view = ControlPopoverView(
             settings: settings,
@@ -242,7 +246,51 @@ final class StatusBarController {
             onRestart: onRestart,
             onQuit: onQuit
         )
-        popover.contentViewController = NSHostingController(rootView: view)
+
+        hostingController = NSHostingController(rootView: AnyView(view))
+        if #available(macOS 13.0, *) {
+            hostingController.sizingOptions = .preferredContentSize
+        }
+
+        // Anchored frameless floating panel positioned directly beneath the menu bar icon.
+        // Avoids macOS 27 NSPopover vertical offset glitches (e.g. negative Y above the menu bar).
+        panel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 288, height: 360),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.level = .statusBar
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle, .fullScreenAuxiliary]
+
+        let bgView = NSVisualEffectView()
+        bgView.material = .popover
+        bgView.blendingMode = .behindWindow
+        bgView.state = .active
+        bgView.wantsLayer = true
+        bgView.layer?.cornerRadius = 14
+        bgView.layer?.cornerCurve = .continuous
+        bgView.layer?.masksToBounds = true
+        bgView.layer?.borderWidth = 0.5
+        bgView.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.35).cgColor
+
+        let contentView = hostingController.view
+        contentView.translatesAutoresizingMaskIntoConstraints = false
+        bgView.addSubview(contentView)
+        NSLayoutConstraint.activate([
+            contentView.leadingAnchor.constraint(equalTo: bgView.leadingAnchor),
+            contentView.trailingAnchor.constraint(equalTo: bgView.trailingAnchor),
+            contentView.topAnchor.constraint(equalTo: bgView.topAnchor),
+            contentView.bottomAnchor.constraint(equalTo: bgView.bottomAnchor)
+        ])
+
+        panel.contentView = bgView
+        super.init()
+        panel.delegate = self
 
         if let button = statusItem.button {
             let icon = NSImage(systemSymbolName: "water.waves", accessibilityDescription: "DockWater")
@@ -252,10 +300,34 @@ final class StatusBarController {
             button.target = self
             button.action = #selector(togglePopover)
         }
+
+        // Observe SwiftUI content size changes (e.g. expanding DisclosureGroup) keeping top edge pinned.
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(panelContentDidResize),
+            name: NSView.frameDidChangeNotification,
+            object: contentView
+        )
+        contentView.postsFrameChangedNotifications = true
+    }
+
+    deinit {
+        removeMonitors()
+        NotificationCenter.default.removeObserver(self)
     }
 
     func closePopover() {
-        popover.performClose(nil)
+        panel.orderOut(nil)
+        removeMonitors()
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        closePopover()
+    }
+
+    @objc private func panelContentDidResize() {
+        guard panel.isVisible else { return }
+        repositionPanelKeepingTopPinned()
     }
 
     @objc private func togglePopover() {
@@ -263,12 +335,79 @@ final class StatusBarController {
             onShowGate()
             return
         }
-        guard let button = statusItem.button else { return }
-        if popover.isShown {
-            popover.performClose(nil)
-        } else {
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            NSApp.activate(ignoringOtherApps: true)
+        if panel.isVisible {
+            closePopover()
+            return
+        }
+        showPanel()
+    }
+
+    private func showPanel() {
+        guard let button = statusItem.button, let buttonWin = button.window else { return }
+        let rectInWin = button.convert(button.bounds, to: nil)
+        let anchorRect = buttonWin.convertToScreen(rectInWin)
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: anchorRect.midX, y: anchorRect.midY)) }) ?? NSScreen.main
+
+        activeScreenFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        // Pin top edge right underneath the menu bar bottom edge (or status button bottom, whichever is lower).
+        let menuBottom = min(anchorRect.minY, activeScreenFrame.maxY)
+        anchorTopY = menuBottom - 6
+        anchorMidX = anchorRect.midX
+
+        // Measure SwiftUI layout before placing on screen
+        hostingController.view.layoutSubtreeIfNeeded()
+        let fit = hostingController.view.fittingSize
+        let targetSize = NSSize(width: max(288, fit.width), height: max(200, fit.height))
+        applyFrame(size: targetSize)
+
+        panel.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        installMonitors()
+    }
+
+    private func repositionPanelKeepingTopPinned() {
+        let fit = hostingController.view.fittingSize
+        let targetSize = NSSize(width: max(288, fit.width), height: max(200, fit.height))
+        if abs(panel.frame.width - targetSize.width) > 0.5 || abs(panel.frame.height - targetSize.height) > 0.5 {
+            applyFrame(size: targetSize)
+        }
+    }
+
+    private func applyFrame(size: NSSize) {
+        let margin: CGFloat = 8
+        let minX = activeScreenFrame.minX + margin
+        let maxX = activeScreenFrame.maxX - size.width - margin
+        let x = min(maxX, max(minX, anchorMidX - size.width * 0.5))
+        let y = max(activeScreenFrame.minY + margin, anchorTopY - size.height)
+        panel.setFrame(NSRect(x: round(x), y: round(y), width: round(size.width), height: round(size.height)), display: true)
+    }
+
+    private func installMonitors() {
+        removeMonitors()
+        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            guard let self, self.panel.isVisible else { return }
+            let pt = NSEvent.mouseLocation
+            if !self.panel.frame.contains(pt) {
+                self.closePopover()
+            }
+        }
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.keyCode == 53 { // Escape
+                self?.closePopover()
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func removeMonitors() {
+        if let m = globalClickMonitor {
+            NSEvent.removeMonitor(m)
+            globalClickMonitor = nil
+        }
+        if let m = localKeyMonitor {
+            NSEvent.removeMonitor(m)
+            localKeyMonitor = nil
         }
     }
 }
