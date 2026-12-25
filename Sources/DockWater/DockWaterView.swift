@@ -16,6 +16,12 @@ final class DockWaterView: NSView {
     var pour: PourSnapshot = PourSnapshot()
     var visualConfig: VisualConfig = .default
     var style: VisualStyle = .clearWater
+    /// Override for offscreen preview; defaults to runtime detection of macOS 26 (Tahoe).
+    var forceMacOS26Boost: Bool? = nil
+
+    private var isMacOS26Frost: Bool {
+        forceMacOS26Boost ?? (ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 26)
+    }
 
     override var isOpaque: Bool { false }
 
@@ -39,19 +45,35 @@ final class DockWaterView: NSView {
         ctx.clip()
 
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let frost = isMacOS26Frost
         switch style {
         case .clearWater:
-            drawOcean(ctx: ctx, alpha: alpha, isDark: isDark, palette: Self.clearWaterPalette(isDark: isDark))
+            let pal = Self.clearWaterPalette(isDark: isDark)
+            drawOcean(
+                ctx: ctx,
+                alpha: frost ? min(1.0, alpha * 1.24) : alpha,
+                isDark: isDark,
+                palette: frost ? Self.tahoeBoost(pal, isClearWater: true, isDark: isDark) : pal,
+                frostBoost: frost
+            )
         case .ocean:
-            drawOcean(ctx: ctx, alpha: min(1.0, alpha * 1.32), isDark: isDark, palette: isDark ? visualConfig.dark : visualConfig.light)
+            let pal = isDark ? visualConfig.dark : visualConfig.light
+            drawOcean(
+                ctx: ctx,
+                alpha: min(1.0, alpha * (frost ? 1.44 : 1.32)),
+                isDark: isDark,
+                palette: frost ? Self.tahoeBoost(pal, isClearWater: false, isDark: isDark) : pal,
+                frostBoost: frost
+            )
         case .honey:
-            drawHoney(ctx: ctx, alpha: alpha, isDark: isDark)
+            drawHoney(ctx: ctx, alpha: frost ? min(1.0, alpha * 1.18) : alpha, isDark: isDark, frostBoost: frost)
         case .dune:
-            drawDune(ctx: ctx, alpha: alpha, isDark: isDark)
+            drawDune(ctx: ctx, alpha: frost ? min(1.0, alpha * 1.18) : alpha, isDark: isDark, frostBoost: frost)
         }
 
         if pour.active {
-            drawPourStream(ctx: ctx, alpha: style == .ocean ? min(1.0, alpha * 1.32) : alpha, isDark: isDark)
+            let pourBoost: CGFloat = style == .ocean ? (frost ? 1.44 : 1.32) : (frost ? 1.22 : 1.0)
+            drawPourStream(ctx: ctx, alpha: min(1.0, alpha * pourBoost), isDark: isDark)
         }
 
         ctx.restoreGState()
@@ -216,7 +238,36 @@ final class DockWaterView: NSView {
         isDark ? clearWaterDark : clearWaterLight
     }
 
-    private func drawOcean(ctx: CGContext, alpha: CGFloat, isDark: Bool, palette pal: PaletteConfig) {
+    /// Boosts body opacity, crest line contrast, and foam punch specifically to cut through
+    /// macOS 26 (Tahoe)'s heavier Liquid Glass frosted blur without affecting macOS 27.
+    private static func tahoeBoost(_ pal: PaletteConfig, isClearWater: Bool, isDark: Bool) -> PaletteConfig {
+        func boostAlpha(_ arr: [Double], factor: Double, cap: Double = 1.0) -> [Double] {
+            guard arr.count >= 4 else { return arr }
+            return [arr[0], arr[1], arr[2], min(cap, arr[3] * factor)]
+        }
+        var out = pal
+        if isClearWater {
+            out.backTop = boostAlpha(pal.backTop, factor: 1.55, cap: 0.44)
+            out.backBottom = boostAlpha(pal.backBottom, factor: 1.50, cap: 0.24)
+            out.frontTop = boostAlpha(pal.frontTop, factor: 1.60, cap: isDark ? 0.72 : 0.62)
+            out.frontMid = boostAlpha(pal.frontMid, factor: 1.65, cap: isDark ? 0.46 : 0.38)
+            out.frontBottom = boostAlpha(pal.frontBottom, factor: 1.55, cap: 0.28)
+        } else {
+            out.backTop = boostAlpha(pal.backTop, factor: 1.15)
+            out.backBottom = boostAlpha(pal.backBottom, factor: 1.15)
+            out.frontTop = boostAlpha(pal.frontTop, factor: 1.12)
+            out.frontMid = boostAlpha(pal.frontMid, factor: 1.12)
+            out.frontBottom = boostAlpha(pal.frontBottom, factor: 1.12)
+        }
+        out.foamBand = boostAlpha(pal.foamBand, factor: 1.38)
+        out.crestStroke = [1.0, 1.0, 1.0, 1.0]
+        out.foamTuft = boostAlpha(pal.foamTuft, factor: 1.30)
+        out.bubble = boostAlpha(pal.bubble, factor: 1.30)
+        out.spray = boostAlpha(pal.spray, factor: 1.18)
+        return out
+    }
+
+    private func drawOcean(ctx: CGContext, alpha: CGFloat, isDark: Bool, palette pal: PaletteConfig, frostBoost: Bool) {
         let foamCfg = visualConfig.foam
 
         // 1. Deep background coastal swell
@@ -243,7 +294,8 @@ final class DockWaterView: NSView {
 
         // 3. Textured crest foam ribbon hugging breaking waves
         if foam.count == frontHeights.count {
-            let foamPath = makeFoamBandPath(heights: frontHeights, foam: foam, maxThickness: CGFloat(foamCfg.bandThickness))
+            let maxThick = CGFloat(foamCfg.bandThickness) * (frostBoost ? 1.28 : 1.0)
+            let foamPath = makeFoamBandPath(heights: frontHeights, foam: foam, maxThickness: maxThick)
             ctx.addPath(foamPath)
             ctx.setFillColor(pal.color(pal.foamBand, alphaScale: alpha))
             ctx.fillPath()
@@ -278,10 +330,10 @@ final class DockWaterView: NSView {
         ctx.restoreGState()
 
         // 5. Crisp translucent sea-mist crest highlight along the wave profile
-        let lineW = max(0.5, CGFloat(foamCfg.crestLineWidth))
+        let lineW = max(0.5, CGFloat(foamCfg.crestLineWidth) * (frostBoost ? 1.48 : 1.0))
         let crestPath = makeCrestPath(heights: frontHeights, halfStroke: lineW * 0.5)
         ctx.addPath(crestPath)
-        ctx.setStrokeColor(pal.color(pal.crestStroke, alphaScale: alpha))
+        ctx.setStrokeColor(pal.color(pal.crestStroke, alphaScale: frostBoost ? min(1.0, alpha * 1.25) : alpha))
         ctx.setLineWidth(lineW)
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
@@ -350,7 +402,7 @@ final class DockWaterView: NSView {
         }
     }
 
-    private func drawHoney(ctx: CGContext, alpha: CGFloat, isDark: Bool) {
+    private func drawHoney(ctx: CGContext, alpha: CGFloat, isDark: Bool, frostBoost: Bool) {
         // Bright sunlit golden-yellow honey (luminous & clear behind Liquid Glass)
         let backPath = makeWaterPath(heights: backHeights)
         ctx.saveGState()
@@ -387,9 +439,9 @@ final class DockWaterView: NSView {
         drawVerticalGradient(ctx: ctx, colors: frontColors, locations: [0.0, 0.48, 1.0])
 
         // Bright creamy lemon-gold upper gloss sheen ribbon
-        let glossRibbon = makeGlossBandPath(heights: frontHeights, thickness: 10.0)
+        let glossRibbon = makeGlossBandPath(heights: frontHeights, thickness: frostBoost ? 12.0 : 10.0)
         ctx.addPath(glossRibbon)
-        ctx.setFillColor(NSColor(calibratedRed: 1.00, green: 0.98, blue: 0.72, alpha: 0.54 * alpha).cgColor)
+        ctx.setFillColor(NSColor(calibratedRed: 1.00, green: 0.98, blue: 0.72, alpha: (frostBoost ? 0.72 : 0.54) * alpha).cgColor)
         ctx.fillPath()
 
         // Refracted honey bubbles living inside the liquid (caramel amber rim + warm cream core, legible through Liquid Glass)
@@ -416,8 +468,8 @@ final class DockWaterView: NSView {
         }
         if !bubbleRim.isEmpty {
             ctx.addPath(bubbleRim)
-            ctx.setStrokeColor(NSColor(calibratedRed: 0.68, green: 0.38, blue: 0.02, alpha: 0.58 * alpha).cgColor)
-            ctx.setLineWidth(1.05)
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.68, green: 0.38, blue: 0.02, alpha: (frostBoost ? 0.78 : 0.58) * alpha).cgColor)
+            ctx.setLineWidth(frostBoost ? 1.38 : 1.05)
             ctx.strokePath()
         }
         if !bubbleGlint.isEmpty {
@@ -429,10 +481,11 @@ final class DockWaterView: NSView {
         ctx.restoreGState()
 
         // Luminous golden-yellow top surface tension meniscus line
-        let crestPath = makeCrestPath(heights: frontHeights, halfStroke: 1.3)
+        let meniscusW: CGFloat = frostBoost ? 3.4 : 2.6
+        let crestPath = makeCrestPath(heights: frontHeights, halfStroke: meniscusW * 0.5)
         ctx.addPath(crestPath)
-        ctx.setStrokeColor(NSColor(calibratedRed: 1.00, green: 0.98, blue: 0.70, alpha: 0.96 * alpha).cgColor)
-        ctx.setLineWidth(2.6)
+        ctx.setStrokeColor(NSColor(calibratedRed: 1.00, green: 0.98, blue: 0.70, alpha: min(1.0, (frostBoost ? 1.08 : 0.96) * alpha)).cgColor)
+        ctx.setLineWidth(meniscusW)
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
         ctx.strokePath()
@@ -505,7 +558,7 @@ final class DockWaterView: NSView {
         return img
     }
 
-    private func drawDune(ctx: CGContext, alpha: CGFloat, isDark: Bool) {
+    private func drawDune(ctx: CGContext, alpha: CGFloat, isDark: Bool, frostBoost: Bool) {
         // Solid, bottom-anchored dry granular sand pile (zero air gap, zero stripes, matte finish).
         let w = bounds.width
         let h = bounds.height
@@ -526,7 +579,8 @@ final class DockWaterView: NSView {
         }
 
         // 2. Feathered multi-step dusty sunlit ridge (no hard seam line, matte dry sand top).
-        let ridgeSteps: [(CGFloat, CGFloat)] = [(11.0, 0.11), (6.0, 0.16), (2.5, 0.22)]
+        let ridgeBoost: CGFloat = frostBoost ? 1.38 : 1.0
+        let ridgeSteps: [(CGFloat, CGFloat)] = [(11.0, 0.11 * ridgeBoost), (6.0, 0.16 * ridgeBoost), (2.5, 0.22 * ridgeBoost)]
         let ridgeTint = isDark
             ? (0.95, 0.88, 0.72)
             : (0.92, 0.83, 0.65)

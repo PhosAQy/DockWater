@@ -37,6 +37,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.state.audioStatus = status
             self.gateModel.audioStatusText = status.label
             self.gateModel.audioTapStarted = (status == .active)
+            if case .error(let msg) = status {
+                self.gateModel.audioErrorText = msg
+            } else {
+                self.gateModel.audioErrorText = nil
+            }
             NSLog("DockWater audio status: %@", status.label)
         }
 
@@ -59,12 +64,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         gateController = PermissionGateWindowController(
             model: gateModel,
-            onGrantAX: { [weak self] in
-                self?.dockTracker.requestAccessibilityPermission()
+            onGrantAX: {
+                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                    NSWorkspace.shared.open(url)
+                }
+            },
+            onRevealApp: { [weak self] in
+                self?.dockTracker.revealAppInFinder()
+            },
+            onOpenApplications: {
+                NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications"))
             },
             onRequestAudio: { [weak self] in
                 guard let self else { return }
                 self.audioTapRequested = true
+                NSApp.activate(ignoringOtherApps: true)
                 self.audioEngine.start()
             },
             onOpenAudioSettings: {
@@ -147,7 +161,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if autoProbeAudioIfAXGranted && !audioTapRequested {
             audioTapRequested = true
-            audioEngine.start()
+            NSApp.activate(ignoringOtherApps: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                self?.audioEngine.start()
+            }
         }
 
         gateController?.show()
@@ -173,9 +190,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         gateModel.axGranted = trusted
         refreshGlassStatus()
         if trusted && !audioTapRequested {
-            // Once Accessibility is granted, automatically kick off the native Audio Tap prompt.
+            // Once Accessibility is granted, bring DockWater forward before starting the tap
+            // so macOS presents the native System Audio consent dialog above System Settings.
             audioTapRequested = true
-            audioEngine.start()
+            NSApp.activate(ignoringOtherApps: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                self?.audioEngine.start()
+            }
         }
         if audioEngine.status == .active {
             gateModel.audioTapStarted = true
@@ -184,6 +205,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if audioEngine.hasDetectedNonZeroAudio {
                 gateModel.audioSignalDetected = true
             }
+        }
+        if gateModel.canEnterApp {
+            completeOnboardingAndUnlock()
         }
     }
 
