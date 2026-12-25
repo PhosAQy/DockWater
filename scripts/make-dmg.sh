@@ -67,11 +67,22 @@ hdiutil attach "${RW_DMG}" -readwrite -noverify -noautoopen -mountpoint "${MOUNT
 # Set volume icon to AppIcon.icns
 if [[ -f "${APP_BUNDLE}/Contents/Resources/AppIcon.icns" ]]; then
   cp "${APP_BUNDLE}/Contents/Resources/AppIcon.icns" "${MOUNT_DIR}/.VolumeIcon.icns"
+  chflags hidden "${MOUNT_DIR}/.VolumeIcon.icns" 2>/dev/null || true
+  SetFile -a V "${MOUNT_DIR}/.VolumeIcon.icns" 2>/dev/null || true
   SetFile -a C "${MOUNT_DIR}" 2>/dev/null || true
 fi
 
+# Explicitly mark hidden directories/files invisible on HFS+ so Finder hides them cleanly
+chflags hidden "${MOUNT_DIR}/.background" "${MOUNT_DIR}/.background/background.tiff" 2>/dev/null || true
+SetFile -a V "${MOUNT_DIR}/.background" 2>/dev/null || true
+if [[ -d "${MOUNT_DIR}/.fseventsd" ]]; then
+  touch "${MOUNT_DIR}/.fseventsd/no_log" 2>/dev/null || true
+  chflags hidden "${MOUNT_DIR}/.fseventsd" 2>/dev/null || true
+  SetFile -a V "${MOUNT_DIR}/.fseventsd" 2>/dev/null || true
+fi
+
 if [[ "${SKIP_DMG_UI:-0}" != "1" ]]; then
-  # Apply crisp 620x440 icon layout: DockWater.app in upper ocean (310, 122), Applications centered in beach Dock (310, 316).
+  # Apply crisp 620x440 icon layout: DockWater.app in upper ocean (310, 116), Applications centered in beach Dock (310, 312).
   osascript <<EOF || echo "WARN: Finder AppleScript layout skipped (headless environment?)."
 tell application "Finder"
   tell disk "${VOL_NAME}"
@@ -95,6 +106,16 @@ tell application "Finder"
 end tell
 EOF
 fi
+
+# Re-apply hidden flags to all metadata entries before detaching
+for hidden_item in ".DS_Store" ".background" ".VolumeIcon.icns" ".fseventsd" ".Trashes"; do
+  if [[ -e "${MOUNT_DIR}/${hidden_item}" ]]; then
+    chflags hidden "${MOUNT_DIR}/${hidden_item}" 2>/dev/null || true
+    SetFile -a V "${MOUNT_DIR}/${hidden_item}" 2>/dev/null || true
+  fi
+done
+# Flush Finder view before detaching
+osascript -e "tell application \"Finder\" to close window of disk \"${VOL_NAME}\"" 2>/dev/null || true
 
 sync
 hdiutil detach "${MOUNT_DIR}" -quiet
