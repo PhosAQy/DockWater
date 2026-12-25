@@ -25,7 +25,7 @@
   },
   "physics": {
     "baseLevelActive": 0.13,
-    "baseLevelSilent": 0.09,
+    "baseLevelSilent": 0.13,
     "softCeilingStart": 0.36,
     "maxHeight": 0.66,
     "peakExponent": 1.15,

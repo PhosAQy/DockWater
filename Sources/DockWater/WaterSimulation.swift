@@ -446,10 +446,12 @@ final class WaterSimulation {
         let stiffness: Float = isHoney ? 0.082 : (Float(phys.stiffnessBase) - smooth * 0.042)
         let damping: Float = isHoney ? 0.115 : (Float(phys.dampingBase) + smooth * 0.048)
         let spread: Float = isHoney ? 0.072 : max(0.02, min(0.058, Float(phys.spreadBase) * 0.40 - smooth * 0.020))
+        // Keep resting baseLevel & floorClamp identical during playback and silence
+        // so the waterline never drops a notch when `audio.isSilent` flips after ~1.25s.
         let baseLevel: Float = isHoney
-            ? (audio.isSilent ? 0.095 : 0.135)
-            : (audio.isSilent ? max(0.09, Float(phys.baseLevelSilent)) : max(0.13, Float(phys.baseLevelActive)))
-        let floorClamp: Float = audio.isSilent ? 0.08 : 0.115
+            ? 0.135
+            : max(0.13, Float(phys.baseLevelActive))
+        let floorClamp: Float = 0.115
         let maxCap: Float = max(0.35, min(1.0, Float(phys.maxHeight)))
         let ceilStart: Float = max(0.20, min(maxCap - 0.08, Float(phys.softCeilingStart) + 0.06))
         let ceilSpan: Float = max(0.05, maxCap - ceilStart)
@@ -464,7 +466,7 @@ final class WaterSimulation {
             let sharpBand = profile.levels[i]
             // Pure frequency-driven lift so inactive far edges stay calm and active bands pop unmistakably.
             let freqLift = sharpBand * (isHoney ? 0.56 : 0.61) * max(0.65, freqW)
-            let localDrive = audio.isSilent ? 0 : (0.04 + 0.96 * sharpBand)
+            let localDrive = sharpBand
 
             // Natural gentle rolling wave + subtle surface texture.
             let rollSwell = audio.isSilent ? 0 : sin(u * 10.5 - shimmerPhase * 3.0 * agSpeed) * 0.036 * localDrive
