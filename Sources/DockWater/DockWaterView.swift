@@ -181,48 +181,48 @@ final class DockWaterView: NSView {
     }
 
     private func drawHoney(ctx: CGContext, alpha: CGFloat, isDark: Bool) {
-        // Warm raw wildflower amber honey (rich, viscous, glossy, zero neon)
+        // Luminous golden-yellow acacia honey (warm, bright, translucent, zero neon)
         let backPath = makeWaterPath(heights: backHeights)
         ctx.saveGState()
         ctx.addPath(backPath)
         ctx.clip()
         let backColors: [CGColor] = isDark
             ? [
-                NSColor(calibratedRed: 0.62, green: 0.36, blue: 0.07, alpha: 0.56 * alpha).cgColor,
-                NSColor(calibratedRed: 0.30, green: 0.16, blue: 0.03, alpha: 0.48 * alpha).cgColor
+                NSColor(calibratedRed: 0.88, green: 0.65, blue: 0.08, alpha: 0.56 * alpha).cgColor,
+                NSColor(calibratedRed: 0.64, green: 0.43, blue: 0.04, alpha: 0.46 * alpha).cgColor
             ]
             : [
-                NSColor(calibratedRed: 0.72, green: 0.44, blue: 0.08, alpha: 0.42 * alpha).cgColor,
-                NSColor(calibratedRed: 0.44, green: 0.24, blue: 0.04, alpha: 0.34 * alpha).cgColor
+                NSColor(calibratedRed: 0.92, green: 0.69, blue: 0.09, alpha: 0.46 * alpha).cgColor,
+                NSColor(calibratedRed: 0.70, green: 0.48, blue: 0.05, alpha: 0.36 * alpha).cgColor
             ]
         drawVerticalGradient(ctx: ctx, colors: backColors)
         ctx.restoreGState()
 
-        // Main translucent golden honey body
+        // Main translucent bright golden-yellow honey body
         let frontPath = makeWaterPath(heights: frontHeights)
         ctx.saveGState()
         ctx.addPath(frontPath)
         ctx.clip()
         let frontColors: [CGColor] = isDark
             ? [
-                NSColor(calibratedRed: 0.93, green: 0.68, blue: 0.20, alpha: 0.86 * alpha).cgColor,
-                NSColor(calibratedRed: 0.74, green: 0.43, blue: 0.07, alpha: 0.80 * alpha).cgColor,
-                NSColor(calibratedRed: 0.38, green: 0.19, blue: 0.03, alpha: 0.74 * alpha).cgColor
+                NSColor(calibratedRed: 1.00, green: 0.85, blue: 0.19, alpha: 0.90 * alpha).cgColor,
+                NSColor(calibratedRed: 0.96, green: 0.70, blue: 0.08, alpha: 0.84 * alpha).cgColor,
+                NSColor(calibratedRed: 0.76, green: 0.49, blue: 0.03, alpha: 0.78 * alpha).cgColor
             ]
             : [
-                NSColor(calibratedRed: 0.94, green: 0.70, blue: 0.20, alpha: 0.76 * alpha).cgColor,
-                NSColor(calibratedRed: 0.76, green: 0.46, blue: 0.08, alpha: 0.70 * alpha).cgColor,
-                NSColor(calibratedRed: 0.46, green: 0.24, blue: 0.04, alpha: 0.62 * alpha).cgColor
+                NSColor(calibratedRed: 1.00, green: 0.84, blue: 0.16, alpha: 0.82 * alpha).cgColor,
+                NSColor(calibratedRed: 0.96, green: 0.68, blue: 0.07, alpha: 0.76 * alpha).cgColor,
+                NSColor(calibratedRed: 0.78, green: 0.50, blue: 0.04, alpha: 0.68 * alpha).cgColor
             ]
-        drawVerticalGradient(ctx: ctx, colors: frontColors, locations: [0.0, 0.46, 1.0])
+        drawVerticalGradient(ctx: ctx, colors: frontColors, locations: [0.0, 0.48, 1.0])
 
-        // Thick glossy warm upper meniscus sheen band right inside the honey surface
-        let glossRibbon = makeGlossBandPath(heights: frontHeights, thickness: 10.5)
+        // Glossy warm lemon-gold upper meniscus sheen band right inside the honey surface
+        let glossRibbon = makeGlossBandPath(heights: frontHeights, thickness: 9.0)
         ctx.addPath(glossRibbon)
-        ctx.setFillColor(NSColor(calibratedRed: 0.99, green: 0.87, blue: 0.52, alpha: 0.36 * alpha).cgColor)
+        ctx.setFillColor(NSColor(calibratedRed: 1.00, green: 0.94, blue: 0.54, alpha: 0.42 * alpha).cgColor)
         ctx.fillPath()
 
-        // Slow rising suspended amber air bubbles trapped inside honey
+        // Rising suspended golden air bubbles trapped inside honey
         let bubbleOuter = CGMutablePath()
         let bubbleHighlight = CGMutablePath()
         for p in particles where p.isBubble {
@@ -238,26 +238,26 @@ final class DockWaterView: NSView {
         }
         if !bubbleOuter.isEmpty {
             ctx.addPath(bubbleOuter)
-            ctx.setFillColor(NSColor(calibratedRed: 0.99, green: 0.88, blue: 0.56, alpha: 0.36 * alpha).cgColor)
+            ctx.setFillColor(NSColor(calibratedRed: 1.00, green: 0.94, blue: 0.62, alpha: 0.40 * alpha).cgColor)
             ctx.fillPath()
             ctx.addPath(bubbleOuter)
-            ctx.setStrokeColor(NSColor(calibratedRed: 1.0, green: 0.95, blue: 0.78, alpha: 0.42 * alpha).cgColor)
+            ctx.setStrokeColor(NSColor(calibratedRed: 1.00, green: 0.97, blue: 0.80, alpha: 0.48 * alpha).cgColor)
             ctx.setLineWidth(0.75)
             ctx.strokePath()
         }
         if !bubbleHighlight.isEmpty {
             ctx.addPath(bubbleHighlight)
-            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.98, blue: 0.88, alpha: 0.72 * alpha).cgColor)
+            ctx.setFillColor(NSColor(calibratedRed: 1.00, green: 0.99, blue: 0.90, alpha: 0.78 * alpha).cgColor)
             ctx.fillPath()
         }
 
         ctx.restoreGState()
 
-        // Thick glossy golden top surface tension meniscus line
-        let crestPath = makeCrestPath(heights: frontHeights, halfStroke: 1.6)
+        // Luminous golden-yellow top surface tension meniscus line
+        let crestPath = makeCrestPath(heights: frontHeights, halfStroke: 1.4)
         ctx.addPath(crestPath)
-        ctx.setStrokeColor(NSColor(calibratedRed: 1.0, green: 0.90, blue: 0.58, alpha: 0.86 * alpha).cgColor)
-        ctx.setLineWidth(3.2)
+        ctx.setStrokeColor(NSColor(calibratedRed: 1.00, green: 0.94, blue: 0.52, alpha: 0.90 * alpha).cgColor)
+        ctx.setLineWidth(2.8)
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
         ctx.strokePath()
