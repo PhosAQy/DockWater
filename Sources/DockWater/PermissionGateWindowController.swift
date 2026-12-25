@@ -9,8 +9,23 @@ final class PermissionGateModel: ObservableObject {
     @Published var audioStatusText: String = "尚未请求"
     @Published var audioUserConfirmed: Bool = false
 
+    // Step 3: Liquid Glass transparency check (macOS 26/27 NSGlassTintAmount + Reduce Transparency)
+    @Published var reduceTransparencyEnabled: Bool = false
+    @Published var glassTintAmount: Double? = nil // 0.0 = most transparent (Clear), 1.0 = most tinted
+    @Published var glassSkipConfirmed: Bool = false
+
+    var glassIsClear: Bool {
+        if reduceTransparencyEnabled { return false }
+        guard let tint = glassTintAmount else { return true }
+        return tint <= 0.05
+    }
+
+    var glassReady: Bool {
+        !reduceTransparencyEnabled && (glassIsClear || glassSkipConfirmed)
+    }
+
     var canEnterApp: Bool {
-        axGranted && audioTapStarted && (audioSignalDetected || audioUserConfirmed)
+        axGranted && audioTapStarted && (audioSignalDetected || audioUserConfirmed) && glassReady
     }
 }
 
@@ -19,23 +34,25 @@ struct PermissionGateView: View {
     var onGrantAX: () -> Void
     var onRequestAudio: () -> Void
     var onOpenAudioSettings: () -> Void
+    var onOpenAppearanceSettings: () -> Void
+    var onOpenDisplaySettings: () -> Void
     var onRestartApp: () -> Void
     var onEnterApp: () -> Void
     var onQuit: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 14) {
             // App header
             HStack(spacing: 12) {
                 if let icon = NSApp.applicationIconImage {
                     Image(nsImage: icon)
                         .resizable()
-                        .frame(width: 48, height: 48)
+                        .frame(width: 46, height: 46)
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Text("欢迎使用 DockWater")
                         .font(.system(size: 17, weight: .semibold))
-                    Text("完成以下两项授权后即可启用；未授权前程序不会运行。")
+                    Text("完成以下 3 步设置后即可启用；未完成授权前程序不会运行。")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
@@ -125,6 +142,41 @@ struct PermissionGateView: View {
                 }
             }
 
+            // Step 3: Liquid Glass transparency (max transparency for best refraction)
+            StepCard(
+                step: 3,
+                title: "液态玻璃调至最透明",
+                subtitle: "把液态玻璃透明度拉到最透明（清透），Dock 背后的海浪和泡沫才能清晰透出。",
+                granted: model.glassReady
+            ) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button("打开外观设置") {
+                            onOpenAppearanceSettings()
+                        }
+                        .controlSize(.regular)
+
+                        if model.reduceTransparencyEnabled {
+                            Button("关闭「降低透明度」") {
+                                onOpenDisplaySettings()
+                            }
+                            .controlSize(.regular)
+                        }
+                    }
+
+                    Text(glassStatusText)
+                        .font(.system(size: 11))
+                        .foregroundStyle(model.reduceTransparencyEnabled ? Color.red : (model.glassIsClear ? Color.green : Color.orange))
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if !model.reduceTransparencyEnabled && !model.glassIsClear {
+                        Toggle("我了解偏着色玻璃会变淡，暂时保持当前外观", isOn: $model.glassSkipConfirmed)
+                            .font(.system(size: 11))
+                            .toggleStyle(.checkbox)
+                    }
+                }
+            }
+
             Divider()
 
             HStack {
@@ -144,7 +196,21 @@ struct PermissionGateView: View {
             }
         }
         .padding(22)
-        .frame(width: 456)
+        .frame(width: 468)
+    }
+
+    private var glassStatusText: String {
+        if model.reduceTransparencyEnabled {
+            return "当前已开启「降低透明度」，Dock 玻璃为实心底色，请前往「辅助功能 → 显示」关闭。"
+        }
+        if let tint = model.glassTintAmount {
+            let pct = Int(round(max(0, min(1, tint)) * 100))
+            if tint <= 0.05 {
+                return "当前液态玻璃已处于最透明（着色度 \(pct)%）。"
+            }
+            return "当前液态玻璃着色度为 \(pct)% — 请在「外观 → 液态玻璃」中把透明度拉到最透明（清透 / 0%）。"
+        }
+        return "未开启「降低透明度」；若系统支持液态玻璃外观，请设为「清透 / 最透明」。"
     }
 }
 
@@ -208,6 +274,8 @@ final class PermissionGateWindowController {
         onGrantAX: @escaping () -> Void,
         onRequestAudio: @escaping () -> Void,
         onOpenAudioSettings: @escaping () -> Void,
+        onOpenAppearanceSettings: @escaping () -> Void,
+        onOpenDisplaySettings: @escaping () -> Void,
         onRestartApp: @escaping () -> Void,
         onEnterApp: @escaping () -> Void,
         onQuit: @escaping () -> Void
@@ -218,6 +286,8 @@ final class PermissionGateWindowController {
             onGrantAX: onGrantAX,
             onRequestAudio: onRequestAudio,
             onOpenAudioSettings: onOpenAudioSettings,
+            onOpenAppearanceSettings: onOpenAppearanceSettings,
+            onOpenDisplaySettings: onOpenDisplaySettings,
             onRestartApp: onRestartApp,
             onEnterApp: onEnterApp,
             onQuit: onQuit

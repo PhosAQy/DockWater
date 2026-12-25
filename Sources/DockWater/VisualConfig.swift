@@ -23,44 +23,49 @@ struct PaletteConfig: Codable {
 }
 
 struct PhysicsConfig: Codable {
-    var baseLevelActive: Double = 0.07
+    var baseLevelActive: Double = 0.08
     var baseLevelSilent: Double = 0.03
-    var softCeilingStart: Double = 0.48
-    var maxHeight: Double = 0.76
-    var peakExponent: Double = 1.18
+    var softCeilingStart: Double = 0.46
+    var maxHeight: Double = 0.78
+    var peakExponent: Double = 1.15
     var lateralSmoothingPasses: Int = 1
     var spreadBase: Double = 0.095
-    var stiffnessBase: Double = 0.120
-    var dampingBase: Double = 0.056
-    var chopAmplitude1: Double = 0.048
-    var chopFreq1: Double = 64.0
-    var chopAmplitude2: Double = 0.020
-    var chopFreq2: Double = 110.0
-    var freqGain: Double = 0.58
-    var stereoGain: Double = 0.34
+    var stiffnessBase: Double = 0.145
+    var dampingBase: Double = 0.068
+    var chopAmplitude1: Double = 0.055
+    var chopFreq1: Double = 68.0
+    var chopAmplitude2: Double = 0.026
+    var chopFreq2: Double = 118.0
+    var freqGain: Double = 0.56
+    var stereoGain: Double = 0.46
+    var stereoBalanceStrength: Double = 0.90
+    var holdWeight: Double = 0.42
+    var agitationGain: Double = 0.18
+    var agitationSpeed: Double = 1.45
 }
 
 struct FoamConfig: Codable {
-    var sharpnessWeight: Double = 44.0
-    var slopeWeight: Double = 6.5
-    var riseWeight: Double = 20.0
-    var decayPerFrame: Double = 0.948
-    var bandThickness: Double = 8.5
-    var tuftThreshold: Double = 0.18
-    var tuftSize: Double = 2.2
-    var crestLineWidth: Double = 1.5
+    var sharpnessWeight: Double = 46.0
+    var slopeWeight: Double = 7.5
+    var riseWeight: Double = 22.0
+    var agitationBoost: Double = 0.65
+    var decayPerFrame: Double = 0.955
+    var bandThickness: Double = 12.0
+    var tuftThreshold: Double = 0.14
+    var tuftSize: Double = 2.6
+    var crestLineWidth: Double = 1.7
 }
 
 struct ParticleConfig: Codable {
-    var maxCount: Int = 190
-    var breakThreshold: Double = 0.40
-    var spawnProbability: Double = 0.34
-    var bubbleRatio: Double = 0.38
-    var sprayGravity: Double = 2.35
+    var maxCount: Int = 240
+    var breakThreshold: Double = 0.34
+    var spawnProbability: Double = 0.48
+    var bubbleRatio: Double = 0.42
+    var sprayGravity: Double = 2.45
     var sprayRadiusMin: Double = 0.85
-    var sprayRadiusMax: Double = 2.2
+    var sprayRadiusMax: Double = 2.35
     var bubbleRadiusMin: Double = 0.75
-    var bubbleRadiusMax: Double = 1.85
+    var bubbleRadiusMax: Double = 1.95
 }
 
 struct VisualConfig: Codable {

@@ -7,6 +7,10 @@ import os
 struct AudioSnapshot {
     let energyL: Float
     let energyR: Float
+    let holdL: Float
+    let holdR: Float
+    let agitationL: Float
+    let agitationR: Float
     let peak: Float
     let rawRMS: Float
     let bandsL: [Float]
@@ -63,9 +67,15 @@ final class AudioTapEngine {
     private var magnitudes = [Float](repeating: 0, count: fftSize / 2)
     private var bandRanges: [(start: Int, end: Int, weight: Float)] = []
 
-    // Smoothed analysis state (independent L/R spectra + gentle per-band AGC).
+    // Smoothed analysis state (independent L/R spectra, fast transients, slow level hold, agitation).
     private var smoothL: Float = 0
     private var smoothR: Float = 0
+    private var holdL: Float = 0
+    private var holdR: Float = 0
+    private var agitationL: Float = 0
+    private var agitationR: Float = 0
+    private var prevBandsL = [Float](repeating: 0, count: bandCount)
+    private var prevBandsR = [Float](repeating: 0, count: bandCount)
     private var smoothBandsL = [Float](repeating: 0, count: bandCount)
     private var smoothBandsR = [Float](repeating: 0, count: bandCount)
     private var bandPeaks = [Float](repeating: 0.25, count: bandCount)
@@ -349,8 +359,14 @@ final class AudioTapEngine {
         bandRanges = ranges
     }
 
-    private func computeChannelSpectrum(samples: [Float], normDiv: Float, isSilent: Bool, into targetBands: inout [Float]) {
-        guard let setup = fftSetup else { return }
+    private func computeChannelSpectrum(
+        samples: [Float],
+        normDiv: Float,
+        isSilent: Bool,
+        prevBands: inout [Float],
+        into targetBands: inout [Float]
+    ) -> Float {
+        guard let setup = fftSetup else { return 0 }
         for i in 0..<Self.fftSize {
             windowedBuf[i] = samples[i] * window[i]
         }
@@ -369,6 +385,10 @@ final class AudioTapEngine {
         }
 
         let scale: Float = 1.0 / (Float(Self.fftSize) * 0.22)
+        var fluxSum: Float = 0
+        var highSum: Float = 0
+        let highStart = Self.bandCount / 2
+
         for i in 0..<Self.bandCount {
             let (b0, b1, tilt) = bandRanges[i]
             var peakMag: Float = 0
@@ -381,7 +401,6 @@ final class AudioTapEngine {
             }
             let raw = (sumMag / Float(count) * 0.45 + peakMag * 0.55) * scale * tilt
 
-            // Blend global level norm with gentle per-band peak memory so outer highs stay expressive.
             let prevBandPeak = bandPeaks[i]
             if raw > prevBandPeak {
                 bandPeaks[i] = prevBandPeak + (raw - prevBandPeak) * 0.14
@@ -391,9 +410,21 @@ final class AudioTapEngine {
             let denom = max(0.10, normDiv * 2.2 * 0.52 + bandPeaks[i] * 0.48)
             let compressed = min(1.0, log1p(raw * 3.6 / denom) / log1p(4.4))
             let bandTarget = isSilent ? 0 : compressed
-            let k: Float = bandTarget > targetBands[i] ? 0.44 : 0.16
+
+            // Spectral flux detects rapid fast beats even when average level stays elevated.
+            let diff = abs(bandTarget - prevBands[i])
+            fluxSum += diff
+            prevBands[i] = bandTarget
+            if i >= highStart { highSum += bandTarget }
+
+            // Snappy attack & faster release so rapid high-frequency audio stays lively instead of flattening.
+            let k: Float = bandTarget > targetBands[i] ? 0.65 : 0.30
             targetBands[i] += (bandTarget - targetBands[i]) * k
         }
+
+        let meanFlux = fluxSum / Float(Self.bandCount)
+        let meanHigh = highSum / Float(max(1, Self.bandCount - highStart))
+        return isSilent ? 0 : min(1.0, meanFlux * 3.2 + meanHigh * 0.85)
     }
 
     func snapshot(dt: Float, demoMode: Bool) -> AudioSnapshot {
@@ -419,6 +450,10 @@ final class AudioTapEngine {
             return AudioSnapshot(
                 energyL: 0,
                 energyR: 0,
+                holdL: 0,
+                holdR: 0,
+                agitationL: 0,
+                agitationR: 0,
                 peak: 0,
                 rawRMS: 0,
                 bandsL: smoothBandsL.map { _ in 0 },
@@ -455,25 +490,46 @@ final class AudioTapEngine {
         let targetL = min(1.0, pow(min(1.0, rmsL / normDiv), 0.78))
         let targetR = min(1.0, pow(min(1.0, rmsR / normDiv), 0.78))
 
-        let attack: Float = 0.42
-        let release: Float = 0.14
-        smoothL += (targetL - smoothL) * (targetL > smoothL ? attack : release)
-        smoothR += (targetR - smoothR) * (targetR > smoothR ? attack : release)
+        // Fast L/R envelope so hard left/right panning snaps immediately.
+        let fastAttack: Float = 0.68
+        let fastRelease: Float = 0.34
+        smoothL += (targetL - smoothL) * (targetL > smoothL ? fastAttack : fastRelease)
+        smoothR += (targetR - smoothR) * (targetR > smoothR ? fastAttack : fastRelease)
 
-        // Compute independent L and R spectra (skip FFT when fully silent).
+        // Slow level-hold envelope keeps water height up during intense fast passages.
+        let holdAttack: Float = 0.35
+        let holdRelease: Float = 0.055
+        holdL += (targetL - holdL) * (targetL > holdL ? holdAttack : holdRelease)
+        holdR += (targetR - holdR) * (targetR > holdR ? holdAttack : holdRelease)
+
+        // Compute independent L and R spectra + spectral flux / high-freq agitation.
+        var rawAgL: Float = 0
+        var rawAgR: Float = 0
         if isFrameSilent && smoothL < 0.004 && smoothR < 0.004 {
             for i in 0..<Self.bandCount {
-                smoothBandsL[i] *= 0.85
-                smoothBandsR[i] *= 0.85
+                smoothBandsL[i] *= 0.80
+                smoothBandsR[i] *= 0.80
+                prevBandsL[i] *= 0.80
+                prevBandsR[i] *= 0.80
             }
         } else {
-            computeChannelSpectrum(samples: frameL, normDiv: normDiv, isSilent: isFrameSilent, into: &smoothBandsL)
-            computeChannelSpectrum(samples: frameR, normDiv: normDiv, isSilent: isFrameSilent, into: &smoothBandsR)
+            rawAgL = computeChannelSpectrum(samples: frameL, normDiv: normDiv, isSilent: isFrameSilent, prevBands: &prevBandsL, into: &smoothBandsL)
+            rawAgR = computeChannelSpectrum(samples: frameR, normDiv: normDiv, isSilent: isFrameSilent, prevBands: &prevBandsR, into: &smoothBandsR)
         }
+
+        // Combine sustained loudness with spectral flux so fast high-freq sections boil vigorously.
+        let agTargetL = isFrameSilent ? 0 : min(1.0, rawAgL * 0.72 + targetL * 0.55)
+        let agTargetR = isFrameSilent ? 0 : min(1.0, rawAgR * 0.72 + targetR * 0.55)
+        agitationL += (agTargetL - agitationL) * (agTargetL > agitationL ? 0.52 : 0.14)
+        agitationR += (agTargetR - agitationR) * (agTargetR > agitationR ? 0.52 : 0.14)
 
         return AudioSnapshot(
             energyL: smoothL,
             energyR: smoothR,
+            holdL: holdL,
+            holdR: holdR,
+            agitationL: agitationL,
+            agitationR: agitationR,
             peak: max(smoothL, smoothR),
             rawRMS: rawPeak,
             bandsL: smoothBandsL,
@@ -498,10 +554,14 @@ final class AudioTapEngine {
         let airL = Float(exp(-((beat * 2.0).truncatingRemainder(dividingBy: 1.0)) * 8.5) * 0.72 + 0.16 * (0.5 + 0.5 * sin(t * 5.3)))
         let airR = Float(exp(-((beat * 2.0 + 0.5).truncatingRemainder(dividingBy: 1.0)) * 8.5) * 0.72 + 0.16 * (0.5 + 0.5 * cos(t * 5.9)))
 
-        let targetL = min(1.0, 0.22 + panL * 0.55 * (0.4 + kick * 0.7))
-        let targetR = min(1.0, 0.22 + panR * 0.55 * (0.4 + airR * 0.5 + subKick * 0.7))
-        smoothL += (targetL - smoothL) * 0.18
-        smoothR += (targetR - smoothR) * 0.18
+        let targetL = min(1.0, 0.16 + panL * 0.78 * (0.45 + kick * 0.65))
+        let targetR = min(1.0, 0.16 + panR * 0.78 * (0.45 + airR * 0.55 + subKick * 0.65))
+        smoothL += (targetL - smoothL) * 0.34
+        smoothR += (targetR - smoothR) * 0.34
+        holdL += (targetL - holdL) * (targetL > holdL ? 0.32 : 0.08)
+        holdR += (targetR - holdR) * (targetR > holdR ? 0.32 : 0.08)
+        agitationL = min(1.0, 0.35 + panL * 0.55 + airL * 0.25)
+        agitationR = min(1.0, 0.35 + panR * 0.55 + airR * 0.25)
 
         for i in 0..<Self.bandCount {
             // d=0 is low frequency (center), d=1 is high frequency (outer edges).
@@ -528,6 +588,10 @@ final class AudioTapEngine {
         return AudioSnapshot(
             energyL: smoothL,
             energyR: smoothR,
+            holdL: holdL,
+            holdR: holdR,
+            agitationL: agitationL,
+            agitationR: agitationR,
             peak: max(smoothL, smoothR),
             rawRMS: 0.25,
             bandsL: smoothBandsL,

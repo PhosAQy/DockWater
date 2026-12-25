@@ -66,6 +66,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     NSWorkspace.shared.open(url)
                 }
             },
+            onOpenAppearanceSettings: {
+                if let url = URL(string: "x-apple.systempreferences:com.apple.Appearance-Settings.extension") {
+                    NSWorkspace.shared.open(url)
+                }
+            },
+            onOpenDisplaySettings: {
+                if let url = URL(string: "x-apple.systempreferences:com.apple.Accessibility-Settings.extension?Display") {
+                    NSWorkspace.shared.open(url)
+                }
+            },
             onRestartApp: { [weak self] in
                 self?.restartApp()
             },
@@ -110,10 +120,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         )
 
-        // Strict permission gate: do NOT run the overlay until both Accessibility & Audio onboarding are complete.
+        // Strict permission gate: do NOT run the overlay until Accessibility, Audio, and glass transparency check are complete.
         let axOK = AXIsProcessTrusted()
         let audioOK = UserDefaults.standard.bool(forKey: Self.audioConfirmedKey)
-        if axOK && audioOK {
+        let reduceTrans = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        if axOK && audioOK && !reduceTrans {
             unlockAndStartEngine()
         } else {
             showPermissionGate(autoProbeAudioIfAXGranted: axOK)
@@ -138,6 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         gateModel.audioUserConfirmed = UserDefaults.standard.bool(forKey: Self.audioConfirmedKey)
         gateModel.audioTapStarted = (audioEngine.status == .active)
         gateModel.audioStatusText = audioEngine.status.label
+        refreshGlassStatus()
 
         if autoProbeAudioIfAXGranted && !audioTapRequested {
             audioTapRequested = true
@@ -152,9 +164,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func refreshGlassStatus() {
+        gateModel.reduceTransparencyEnabled = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        let raw = CFPreferencesCopyAppValue("NSGlassTintAmount" as CFString, kCFPreferencesAnyApplication)
+        if let num = raw as? NSNumber {
+            gateModel.glassTintAmount = num.doubleValue
+        } else {
+            gateModel.glassTintAmount = nil
+        }
+    }
+
     private func tickGate() {
         let trusted = AXIsProcessTrusted()
         gateModel.axGranted = trusted
+        refreshGlassStatus()
         if trusted && !audioTapRequested {
             // Once Accessibility is granted, automatically kick off the native Audio Tap prompt.
             audioTapRequested = true

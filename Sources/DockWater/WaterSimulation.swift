@@ -81,23 +81,28 @@ final class WaterSimulation {
 
         // Smooth stereo tilt balance (-1 = strongly left, +1 = strongly right)
         let energySum = audio.energyL + audio.energyR
-        let stereoTilt: Float = energySum > 0.01 ? (audio.energyR - audio.energyL) / max(energySum, 0.08) : 0
-        let stereoPower: Float = min(1.0, energySum * 0.58)
+        let stereoTilt: Float = energySum > 0.008 ? (audio.energyR - audio.energyL) / max(energySum, 0.05) : 0
+        let stereoStrength = Float(phys.stereoBalanceStrength)
+        let agGain = Float(phys.agitationGain)
+        let agSpeed = Float(phys.agitationSpeed)
+        let holdW = Float(phys.holdWeight)
 
         for i in 0..<columnCount {
             let u = Float(i) / Float(columnCount - 1)
-
-            // 1. Stereo L/R tilt & slosh weight
             let sideBias = (u * 2.0 - 1.0) // -1 left ... 0 center ... +1 right
-            let stereoCurve = (1.0 + stereoTilt * sideBias * 1.25) * 0.5
-            let stereoLift = (audio.energyL * (1.0 - u) + audio.energyR * u) * 0.44
-                + max(0, stereoCurve) * stereoPower * 0.18
+            let d = abs(sideBias)          // 0 center (low freq) -> 1 outer edges (high freq)
+
+            // 1. Directional L/R side dominance so pure L/R panning unmistakably whips the wave side to side.
+            let localEnergy = audio.energyL * (1.0 - u) + audio.energyR * u
+            let localHold = audio.holdL * (1.0 - u) + audio.holdR * u
+            let localAgitation = audio.agitationL * (1.0 - u) + audio.agitationR * u
+            let panMaskRaw = 1.0 + stereoTilt * sideBias * 1.45 * stereoStrength * stereoW
+            let panMask = max(0.14, min(1.55, panMaskRaw))
+            let stereoLift = (localEnergy * 0.62 + localHold * 0.38) * Float(phys.stereoGain) * stereoW * panMask
 
             // 2. Center = low frequency, Left = L channel mid/highs, Right = R channel mid/highs.
-            // Smoothly blend L & R bass right at the exact center (|u-0.5| < 0.08) to avoid a seam.
             var freqLift: Float = 0
             if bandCount > 1 {
-                let d = abs(sideBias) // 0 at center (low freq) -> 1 at both outer edges (high freq)
                 let pos = d * Float(bandCount - 1)
                 let idx0 = max(0, min(bandCount - 1, Int(pos)))
                 let idx1 = max(0, min(bandCount - 1, idx0 + 1))
@@ -112,22 +117,35 @@ final class WaterSimulation {
 
                 let valL = sample(audio.bandsL)
                 let valR = sample(audio.bandsR)
-                let centerBlend = min(1.0, d / 0.16) // 0 at exact center -> 1 past 8% from center
+                let centerBlend = min(1.0, d / 0.16)
                 let sideWeight = sideBias < 0 ? (0.5 - 0.5 * centerBlend) : (0.5 + 0.5 * centerBlend)
                 let sharpBand = valL * (1.0 - sideWeight) + valR * sideWeight
-                freqLift = pow(max(0, sharpBand), peakExp) * Float(phys.freqGain)
+                freqLift = pow(max(0, sharpBand), peakExp) * Float(phys.freqGain) * freqW * (0.45 + 0.55 * panMask)
             }
 
-            // Fine capillary surface chop (tight wavelength, ocean texture)
-            let chop1 = audio.isSilent ? 0 : pow(max(0, 0.5 + 0.5 * sin(u * Float(phys.chopFreq1) - shimmerPhase * 5.2)), 2.2) * Float(phys.chopAmplitude1) * audio.peak
-            let chop2 = audio.isSilent ? 0 : sin(u * Float(phys.chopFreq2) + shimmerPhase * 7.8) * Float(phys.chopAmplitude2) * audio.peak
+            // 3. Held macro level + vigorous multi-harmonic boiling surface agitation
+            //    When music is fast/intense, macro level holds while surface churns fiercely instead of flattening.
+            let heldLevel = localHold * holdW * 0.42 * (0.55 + 0.45 * panMask)
+            let p1 = sin(u * Float(phys.chopFreq1) - shimmerPhase * 7.8 * agSpeed)
+            let p2 = sin(u * Float(phys.chopFreq2) + shimmerPhase * 12.4 * agSpeed)
+            let p3 = sin(u * 37.0 - shimmerPhase * 15.6 * agSpeed + Float(i) * 0.07)
+            let boilRaw = (pow(max(0, 0.5 + 0.5 * p1), 2.1) - 0.32) * 0.65
+                + p2 * 0.40
+                + p3 * 0.32
+            let agitationWave = audio.isSilent ? 0 : boilRaw * agGain * (0.25 + 0.95 * localAgitation) * (0.35 + 0.65 * panMask)
+
+            // Fine capillary texture layered on top
+            let chop1 = audio.isSilent ? 0 : pow(max(0, 0.5 + 0.5 * sin(u * Float(phys.chopFreq1) - shimmerPhase * 6.2)), 2.2) * Float(phys.chopAmplitude1) * max(localEnergy, localAgitation)
+            let chop2 = audio.isSilent ? 0 : sin(u * Float(phys.chopFreq2) + shimmerPhase * 9.8) * Float(phys.chopAmplitude2) * max(localEnergy, localAgitation)
 
             let combined = baseLevel
-                + stereoLift * stereoW * Float(phys.stereoGain)
-                + freqLift * freqW
+                + heldLevel
+                + stereoLift
+                + freqLift
+                + agitationWave
                 + chop1 + chop2
 
-            // Smooth soft-ceiling so loud peaks fill right up to 1.0 without overflowing.
+            // Smooth soft-ceiling so loud peaks hover cleanly below maxCap
             let targetFront: Float
             if combined <= ceilStart {
                 targetFront = max(0.05, combined)
@@ -135,23 +153,24 @@ final class WaterSimulation {
                 let excess = combined - ceilStart
                 targetFront = ceilStart + ceilSpan * tanh(excess / ceilSpan)
             }
-            let fForce = (targetFront - frontHeights[i]) * (0.20 - smooth * 0.085)
-                + (baseLevel - frontHeights[i]) * stiffness * 0.16
+            // Snappier vertical tracking so rapid high-frequency oscillations remain vivid.
+            let fForce = (targetFront - frontHeights[i]) * (0.34 - smooth * 0.14)
+                + (baseLevel - frontHeights[i]) * stiffness * 0.14
             frontVel[i] += fForce * dtScale
             frontVel[i] *= pow(1.0 - damping, dtScale)
 
             // Deeper counter-moving back swell for layered sea depth.
-            let backWave = sin(u * 20.0 + shimmerPhase * 2.4) * 0.032 * audio.peak
-            let rawBack = baseLevel * 0.92 + (targetFront - baseLevel) * 0.68 + backWave
+            let backWave = sin(u * 26.0 + shimmerPhase * 4.2 * agSpeed) * (0.032 + 0.045 * localAgitation)
+            let rawBack = baseLevel * 0.90 + (targetFront - baseLevel) * 0.68 + backWave
             let backTarget: Float
             if rawBack <= ceilStart {
                 backTarget = max(0.04, rawBack)
             } else {
                 backTarget = ceilStart + ceilSpan * tanh((rawBack - ceilStart) / ceilSpan)
             }
-            let bForce = (backTarget - backHeights[i]) * 0.085
+            let bForce = (backTarget - backHeights[i]) * 0.12
             backVel[i] += bForce * dtScale
-            backVel[i] *= pow(1.0 - 0.085, dtScale)
+            backVel[i] *= pow(1.0 - 0.088, dtScale)
         }
 
         for i in 0..<columnCount {
@@ -199,8 +218,11 @@ final class WaterSimulation {
         // Generate crest foam from local sharpness (curvature) + upward surge velocity,
         // and spawn fine arcing spray droplets & submerged froth bubbles at steep breaking peaks.
         let foamDecay = pow(max(0.7, min(0.995, Float(foamCfg.decayPerFrame))), dtScale)
-        let effectiveMaxParticles = max(0, min(320, partCfg.maxCount))
+        let foamAgBoost = Float(foamCfg.agitationBoost)
+        let effectiveMaxParticles = max(0, min(360, partCfg.maxCount))
         for i in 1..<(columnCount - 1) {
+            let u = Float(i) / Float(columnCount - 1)
+            let localAgitation = audio.agitationL * (1.0 - u) + audio.agitationR * u
             let h = frontHeights[i]
             let prevH = frontHeights[i - 1]
             let nextH = frontHeights[i + 1]
@@ -211,33 +233,33 @@ final class WaterSimulation {
             let generated = audio.isSilent ? 0 : (
                 sharpness * Float(foamCfg.sharpnessWeight) +
                 slope * Float(foamCfg.slopeWeight) +
-                rise * Float(foamCfg.riseWeight)
+                rise * Float(foamCfg.riseWeight) +
+                localAgitation * foamAgBoost
             )
-            let heightBoost: Float = h > 0.30 ? min(1.0, (h - 0.22) * 1.45) : 0.35
+            let heightBoost: Float = h > 0.24 ? min(1.0, (h - 0.16) * 1.45) : 0.45
             let targetFoam = min(1.0, generated * heightBoost)
 
             if targetFoam > foam[i] {
-                foam[i] += (targetFoam - foam[i]) * 0.48
+                foam[i] += (targetFoam - foam[i]) * 0.55
             } else {
                 foam[i] *= foamDecay
             }
 
             if !audio.isSilent && particles.count < effectiveMaxParticles {
-                let breakStrength = sharpness * Float(foamCfg.sharpnessWeight) + rise * Float(foamCfg.riseWeight)
-                if breakStrength > Float(partCfg.breakThreshold) && h > 0.24 && h < (maxCap - 0.03) && nextRandom() < min(Float(partCfg.spawnProbability), breakStrength * 0.24) {
-                    let u = Float(i) / Float(columnCount - 1)
+                let breakStrength = sharpness * Float(foamCfg.sharpnessWeight) + rise * Float(foamCfg.riseWeight) + localAgitation * foamAgBoost * 0.65
+                if breakStrength > Float(partCfg.breakThreshold) && h > 0.20 && h < (maxCap - 0.02) && nextRandom() < min(Float(partCfg.spawnProbability), breakStrength * 0.28) {
                     let isBubble = nextRandom() < Float(partCfg.bubbleRatio)
                     let sideSlope = nextH - prevH
-                    let life: Float = isBubble ? (0.45 + nextRandom() * 0.65) : (0.28 + nextRandom() * 0.46)
+                    let life: Float = isBubble ? (0.45 + nextRandom() * 0.70) : (0.28 + nextRandom() * 0.46)
                     let sMin = Float(partCfg.sprayRadiusMin)
                     let sSpan = max(0.1, Float(partCfg.sprayRadiusMax) - sMin)
                     let bMin = Float(partCfg.bubbleRadiusMin)
                     let bSpan = max(0.1, Float(partCfg.bubbleRadiusMax) - bMin)
                     let p = WaterParticle(
                         x: u + (nextRandom() - 0.5) * 0.008,
-                        y: isBubble ? max(0.06, h - 0.05 - nextRandom() * 0.16) : min(maxCap - 0.01, h + 0.01),
-                        vx: (-sideSlope * 0.58) + (nextRandom() - 0.5) * 0.048,
-                        vy: isBubble ? (0.04 + nextRandom() * 0.12) : (0.30 + nextRandom() * 0.58 * min(1.4, breakStrength)),
+                        y: isBubble ? max(0.05, h - 0.04 - nextRandom() * 0.16) : min(maxCap - 0.01, h + 0.01),
+                        vx: (-sideSlope * 0.65) + (nextRandom() - 0.5) * 0.065,
+                        vy: isBubble ? (0.05 + nextRandom() * 0.14) : (0.34 + nextRandom() * 0.66 * min(1.4, breakStrength)),
                         radius: isBubble ? (bMin + nextRandom() * bSpan) : (sMin + nextRandom() * sSpan),
                         life: life,
                         maxLife: life,
