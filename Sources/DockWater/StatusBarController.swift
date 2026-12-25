@@ -41,69 +41,48 @@ struct ControlPopoverView: View {
 
             Divider()
 
-            // Style selector (extensible; currently Ocean Wave only)
+            // Style selector (distinct selectable swatch cards)
             VStack(alignment: .leading, spacing: 7) {
                 Text("样式")
-                    .font(.system(size: 11))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
 
-                ForEach(VisualStyle.allCases) { style in
-                    Button {
-                        settings.selectedStyle = style
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "water.waves")
-                                .font(.system(size: 12))
-                                .foregroundStyle(settings.selectedStyle == style ? Color.accentColor : Color.secondary)
-                            Text(style.displayName)
-                                .font(.system(size: 12, weight: settings.selectedStyle == style ? .medium : .regular))
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            if settings.selectedStyle == style {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(Color.accentColor)
+                HStack(spacing: 8) {
+                    ForEach(VisualStyle.allCases) { style in
+                        let isSelected = (settings.selectedStyle == style)
+                        let tint: Color = (style == .ocean)
+                            ? Color(red: 0.28, green: 0.56, blue: 0.68)
+                            : Color(red: 0.85, green: 0.56, blue: 0.14)
+                        Button {
+                            settings.selectedStyle = style
+                        } label: {
+                            VStack(spacing: 6) {
+                                Image(systemName: style.symbolName)
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(isSelected ? tint : .secondary)
+                                Text(style.displayName)
+                                    .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                                    .foregroundStyle(isSelected ? .primary : .secondary)
                             }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(isSelected ? tint.opacity(0.15) : Color.secondary.opacity(0.06))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(isSelected ? tint.opacity(0.55) : Color.secondary.opacity(0.14), lineWidth: isSelected ? 1.2 : 0.7)
+                            )
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(settings.selectedStyle == style ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.06))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .stroke(settings.selectedStyle == style ? Color.accentColor.opacity(0.35) : Color.clear, lineWidth: 1)
-                        )
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
-
-            // Check for updates
-            Button {
-                onCheckUpdates()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .font(.system(size: 11))
-                    Text("检查更新")
-                        .font(.system(size: 12))
-                    Spacer()
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.secondary.opacity(0.08))
-                )
-            }
-            .buttonStyle(.plain)
-            .disabled(!updater.canCheckForUpdates)
 
             Divider()
 
-            // Minimal footer
+            // Utility action row: visually distinct from the style cards above
             HStack {
                 Toggle("开机启动", isOn: $launchAtLogin)
                     .font(.system(size: 11))
@@ -119,6 +98,23 @@ struct ControlPopoverView: View {
                         }
                     }
                 Spacer()
+            }
+
+            Divider()
+
+            // Footer: Check for updates (compact native button) + Quit
+            HStack(spacing: 8) {
+                Button {
+                    onCheckUpdates()
+                } label: {
+                    Label("检查更新", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 11))
+                }
+                .controlSize(.small)
+                .disabled(!updater.canCheckForUpdates)
+
+                Spacer()
+
                 Button("退出") {
                     onQuit()
                 }

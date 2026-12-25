@@ -11,6 +11,7 @@ final class DockWaterView: NSView {
     var foam: [Float] = []
     var particles: [WaterParticle] = []
     var visualConfig: VisualConfig = .default
+    var style: VisualStyle = .ocean
 
     override var isOpaque: Bool { false }
 
@@ -34,6 +35,17 @@ final class DockWaterView: NSView {
         ctx.clip()
 
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        switch style {
+        case .ocean:
+            drawOcean(ctx: ctx, alpha: alpha, isDark: isDark)
+        case .honey:
+            drawHoney(ctx: ctx, alpha: alpha, isDark: isDark)
+        }
+
+        ctx.restoreGState()
+    }
+
+    private func drawOcean(ctx: CGContext, alpha: CGFloat, isDark: Bool) {
         let pal = isDark ? visualConfig.dark : visualConfig.light
         let foamCfg = visualConfig.foam
 
@@ -166,8 +178,89 @@ final class DockWaterView: NSView {
             ctx.setFillColor(pal.color(pal.spray, alphaScale: alpha * 0.94))
             ctx.fillPath()
         }
+    }
+
+    private func drawHoney(ctx: CGContext, alpha: CGFloat, isDark: Bool) {
+        // Warm raw wildflower amber honey (rich, viscous, glossy, zero neon)
+        let backPath = makeWaterPath(heights: backHeights)
+        ctx.saveGState()
+        ctx.addPath(backPath)
+        ctx.clip()
+        let backColors: [CGColor] = isDark
+            ? [
+                NSColor(calibratedRed: 0.62, green: 0.36, blue: 0.07, alpha: 0.56 * alpha).cgColor,
+                NSColor(calibratedRed: 0.30, green: 0.16, blue: 0.03, alpha: 0.48 * alpha).cgColor
+            ]
+            : [
+                NSColor(calibratedRed: 0.72, green: 0.44, blue: 0.08, alpha: 0.42 * alpha).cgColor,
+                NSColor(calibratedRed: 0.44, green: 0.24, blue: 0.04, alpha: 0.34 * alpha).cgColor
+            ]
+        drawVerticalGradient(ctx: ctx, colors: backColors)
+        ctx.restoreGState()
+
+        // Main translucent golden honey body
+        let frontPath = makeWaterPath(heights: frontHeights)
+        ctx.saveGState()
+        ctx.addPath(frontPath)
+        ctx.clip()
+        let frontColors: [CGColor] = isDark
+            ? [
+                NSColor(calibratedRed: 0.93, green: 0.68, blue: 0.20, alpha: 0.86 * alpha).cgColor,
+                NSColor(calibratedRed: 0.74, green: 0.43, blue: 0.07, alpha: 0.80 * alpha).cgColor,
+                NSColor(calibratedRed: 0.38, green: 0.19, blue: 0.03, alpha: 0.74 * alpha).cgColor
+            ]
+            : [
+                NSColor(calibratedRed: 0.94, green: 0.70, blue: 0.20, alpha: 0.76 * alpha).cgColor,
+                NSColor(calibratedRed: 0.76, green: 0.46, blue: 0.08, alpha: 0.70 * alpha).cgColor,
+                NSColor(calibratedRed: 0.46, green: 0.24, blue: 0.04, alpha: 0.62 * alpha).cgColor
+            ]
+        drawVerticalGradient(ctx: ctx, colors: frontColors, locations: [0.0, 0.46, 1.0])
+
+        // Glossy warm upper meniscus sheen band right inside the thick honey surface
+        let glossRibbon = makeGlossBandPath(heights: frontHeights, thickness: 7.5)
+        ctx.addPath(glossRibbon)
+        ctx.setFillColor(NSColor(calibratedRed: 0.99, green: 0.87, blue: 0.52, alpha: 0.34 * alpha).cgColor)
+        ctx.fillPath()
+
+        // Slow rising suspended amber air bubbles trapped inside honey
+        let bubbleOuter = CGMutablePath()
+        let bubbleHighlight = CGMutablePath()
+        for p in particles where p.isBubble {
+            let lifeRatio = CGFloat(max(0, min(1, p.life / max(0.01, p.maxLife))))
+            let fade = min(1.0, lifeRatio * 2.2)
+            guard fade > 0.05 else { continue }
+            let cx = CGFloat(p.x) * bounds.width
+            let cy = min(bounds.height - CGFloat(p.radius) - 1.0, CGFloat(p.y) * bounds.height)
+            let r = CGFloat(p.radius)
+            bubbleOuter.addEllipse(in: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
+            let hr = max(0.45, r * 0.38)
+            bubbleHighlight.addEllipse(in: CGRect(x: cx - r * 0.32 - hr * 0.5, y: cy + r * 0.26 - hr * 0.5, width: hr, height: hr))
+        }
+        if !bubbleOuter.isEmpty {
+            ctx.addPath(bubbleOuter)
+            ctx.setFillColor(NSColor(calibratedRed: 0.99, green: 0.88, blue: 0.56, alpha: 0.36 * alpha).cgColor)
+            ctx.fillPath()
+            ctx.addPath(bubbleOuter)
+            ctx.setStrokeColor(NSColor(calibratedRed: 1.0, green: 0.95, blue: 0.78, alpha: 0.42 * alpha).cgColor)
+            ctx.setLineWidth(0.75)
+            ctx.strokePath()
+        }
+        if !bubbleHighlight.isEmpty {
+            ctx.addPath(bubbleHighlight)
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.98, blue: 0.88, alpha: 0.72 * alpha).cgColor)
+            ctx.fillPath()
+        }
 
         ctx.restoreGState()
+
+        // Thick glossy golden top surface tension meniscus line
+        let crestPath = makeCrestPath(heights: frontHeights, halfStroke: 1.4)
+        ctx.addPath(crestPath)
+        ctx.setStrokeColor(NSColor(calibratedRed: 1.0, green: 0.90, blue: 0.58, alpha: 0.84 * alpha).cgColor)
+        ctx.setLineWidth(2.6)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.strokePath()
     }
 
     private func drawVerticalGradient(ctx: CGContext, colors: [CGColor], locations: [CGFloat]? = nil) {
@@ -197,6 +290,31 @@ final class DockWaterView: NSView {
             path.addLine(to: CGPoint(x: u * w, y: py))
         }
         path.addLine(to: CGPoint(x: w, y: 0))
+        path.closeSubpath()
+        return path
+    }
+
+    private func makeGlossBandPath(heights: [Float], thickness: CGFloat) -> CGMutablePath {
+        let path = CGMutablePath()
+        let count = heights.count
+        let w = bounds.width
+        let h = bounds.height
+
+        for i in 0..<count {
+            let u = CGFloat(i) / CGFloat(count - 1)
+            let py = min(h, max(0, CGFloat(heights[i]) * h))
+            if i == 0 {
+                path.move(to: CGPoint(x: u * w, y: py))
+            } else {
+                path.addLine(to: CGPoint(x: u * w, y: py))
+            }
+        }
+        for i in stride(from: count - 1, through: 0, by: -1) {
+            let u = CGFloat(i) / CGFloat(count - 1)
+            let py = min(h, max(0, CGFloat(heights[i]) * h))
+            let t = thickness * CGFloat(0.45 + 0.55 * min(1.0, heights[i] * 1.6))
+            path.addLine(to: CGPoint(x: u * w, y: max(0, py - t)))
+        }
         path.closeSubpath()
         return path
     }

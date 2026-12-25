@@ -68,6 +68,7 @@ final class DockWaterWindowController {
         foam: [Float],
         particles: [WaterParticle],
         visualConfig: VisualConfig,
+        style: VisualStyle,
         opacity: CGFloat,
         visibility: CGFloat,
         enabled: Bool
@@ -90,6 +91,7 @@ final class DockWaterWindowController {
         waterView.foam = foam
         waterView.particles = particles
         waterView.visualConfig = visualConfig
+        waterView.style = style
         waterView.opacityScale = opacity
         waterView.visibility = effectiveVis
         waterView.needsDisplay = true

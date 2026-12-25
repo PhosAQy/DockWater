@@ -3,12 +3,21 @@ import Combine
 
 enum VisualStyle: String, CaseIterable, Identifiable {
     case ocean
+    case honey
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
         case .ocean: return "海浪"
+        case .honey: return "蜂蜜"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .ocean: return "water.waves"
+        case .honey: return "drop.fill"
         }
     }
 }

@@ -253,6 +253,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 foam: simulation.foam,
                 particles: simulation.particles,
                 visualConfig: visualConfigLoader.current,
+                style: settings.selectedStyle,
                 opacity: CGFloat(settings.opacity),
                 visibility: 0,
                 enabled: false
@@ -261,7 +262,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let snap = audioEngine.snapshot(dt: dt, demoMode: settings.demoMode)
-        simulation.step(audio: snap, settings: settings, config: visualConfigLoader.current, dt: dt)
+        simulation.step(audio: snap, settings: settings, config: visualConfigLoader.current, style: settings.selectedStyle, dt: dt)
 
         windowController.updateFrame(
             frontHeights: simulation.frontHeights,
@@ -269,6 +270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             foam: simulation.foam,
             particles: simulation.particles,
             visualConfig: visualConfigLoader.current,
+            style: settings.selectedStyle,
             opacity: CGFloat(settings.opacity),
             visibility: CGFloat(simulation.visibility),
             enabled: true

@@ -26,6 +26,8 @@ final class WaterSimulation {
     private var rngState: UInt64 = 0x9E3779B97F4A7C15
     private let maxParticles = 160
 
+    private var lastStyle: VisualStyle = .ocean
+
     /// Visual presence (0 = faded completely out when silent, 1 = active).
     private(set) var visibility: Float = 0
 
@@ -51,7 +53,13 @@ final class WaterSimulation {
         return Float((v >> 40) & 0xFFFFFF) / Float(0x1000000)
     }
 
-    func step(audio: AudioSnapshot, settings: SettingsStore, config: VisualConfig, dt: Float) {
+    func step(audio: AudioSnapshot, settings: SettingsStore, config: VisualConfig, style: VisualStyle, dt: Float) {
+        if style != lastStyle {
+            lastStyle = style
+            particles.removeAll(keepingCapacity: true)
+            for i in 0..<columnCount { foam[i] *= 0.25 }
+        }
+        let isHoney = (style == .honey)
         let clampedDT = min(0.033, max(0.001, dt))
         let dtScale = clampedDT * 60.0
         shimmerPhase += clampedDT
@@ -64,19 +72,21 @@ final class WaterSimulation {
         let partCfg = config.particles
 
         let targetVis: Float = (!settings.autoFadeWhenSilent || !audio.isSilent) ? 1.0 : 0.0
-        let visRate: Float = targetVis > visibility ? 0.12 : 0.03
+        let visRate: Float = targetVis > visibility ? (isHoney ? 0.07 : 0.12) : (isHoney ? 0.02 : 0.03)
         visibility += (targetVis - visibility) * min(1.0, visRate * dtScale)
 
-        // Snappier spring & lighter lateral smoothing driven by visuals.json.
-        let stiffness: Float = Float(phys.stiffnessBase) - smooth * 0.042
-        let damping: Float = Float(phys.dampingBase) + smooth * 0.048
-        let spread: Float = max(0.02, Float(phys.spreadBase) - smooth * 0.055)
+        // Honey uses noticeably higher viscosity: slower rise/fall, stronger damping, lush smooth swells.
+        let stiffness: Float = isHoney ? 0.055 : (Float(phys.stiffnessBase) - smooth * 0.042)
+        let damping: Float = isHoney ? 0.165 : (Float(phys.dampingBase) + smooth * 0.048)
+        let spread: Float = isHoney ? 0.24 : max(0.02, Float(phys.spreadBase) - smooth * 0.055)
 
-        let baseLevel: Float = audio.isSilent ? Float(phys.baseLevelSilent) : Float(phys.baseLevelActive)
+        let baseLevel: Float = isHoney
+            ? (audio.isSilent ? 0.06 : 0.13)
+            : (audio.isSilent ? Float(phys.baseLevelSilent) : Float(phys.baseLevelActive))
         let maxCap: Float = max(0.35, min(1.0, Float(phys.maxHeight)))
         let ceilStart: Float = max(0.20, min(maxCap - 0.08, Float(phys.softCeilingStart)))
         let ceilSpan: Float = max(0.05, maxCap - ceilStart)
-        let peakExp: Float = max(0.5, Float(phys.peakExponent))
+        let peakExp: Float = isHoney ? 0.92 : max(0.5, Float(phys.peakExponent))
         let bandCount = min(audio.bandsL.count, audio.bandsR.count)
 
         // Smooth stereo tilt balance (-1 = strongly left, +1 = strongly right)
@@ -138,12 +148,23 @@ final class WaterSimulation {
             let chop1 = audio.isSilent ? 0 : pow(max(0, 0.5 + 0.5 * sin(u * Float(phys.chopFreq1) - shimmerPhase * 6.2)), 2.2) * Float(phys.chopAmplitude1) * max(localEnergy, localAgitation)
             let chop2 = audio.isSilent ? 0 : sin(u * Float(phys.chopFreq2) + shimmerPhase * 9.8) * Float(phys.chopAmplitude2) * max(localEnergy, localAgitation)
 
-            let combined = baseLevel
-                + heldLevel
-                + stereoLift
-                + freqLift
-                + agitationWave
-                + chop1 + chop2
+            let combined: Float
+            if isHoney {
+                // Thick syrupy golden ribbons: slow smooth heave, zero sharp chop.
+                let viscousRipple = audio.isSilent ? 0 : sin(u * 14.0 - shimmerPhase * 1.6) * 0.022 * max(localEnergy, localAgitation)
+                combined = baseLevel
+                    + heldLevel * 1.15
+                    + stereoLift * 0.95
+                    + freqLift * 0.78
+                    + viscousRipple
+            } else {
+                combined = baseLevel
+                    + heldLevel
+                    + stereoLift
+                    + freqLift
+                    + agitationWave
+                    + chop1 + chop2
+            }
 
             // Smooth soft-ceiling so loud peaks hover cleanly below maxCap
             let targetFront: Float
@@ -153,14 +174,15 @@ final class WaterSimulation {
                 let excess = combined - ceilStart
                 targetFront = ceilStart + ceilSpan * tanh(excess / ceilSpan)
             }
-            // Snappier vertical tracking so rapid high-frequency oscillations remain vivid.
-            let fForce = (targetFront - frontHeights[i]) * (0.34 - smooth * 0.14)
+            let pull: Float = isHoney ? 0.085 : (0.34 - smooth * 0.14)
+            let fForce = (targetFront - frontHeights[i]) * pull
                 + (baseLevel - frontHeights[i]) * stiffness * 0.14
             frontVel[i] += fForce * dtScale
             frontVel[i] *= pow(1.0 - damping, dtScale)
 
-            // Deeper counter-moving back swell for layered sea depth.
-            let backWave = sin(u * 26.0 + shimmerPhase * 4.2 * agSpeed) * (0.032 + 0.045 * localAgitation)
+            // Deeper counter-moving back swell for layered depth.
+            let backWave = sin(u * (isHoney ? 10.0 : 26.0) + shimmerPhase * (isHoney ? 1.0 : 4.2 * agSpeed))
+                * (isHoney ? (0.024 + 0.020 * localHold) : (0.032 + 0.045 * localAgitation))
             let rawBack = baseLevel * 0.90 + (targetFront - baseLevel) * 0.68 + backWave
             let backTarget: Float
             if rawBack <= ceilStart {
@@ -168,9 +190,9 @@ final class WaterSimulation {
             } else {
                 backTarget = ceilStart + ceilSpan * tanh((rawBack - ceilStart) / ceilSpan)
             }
-            let bForce = (backTarget - backHeights[i]) * 0.12
+            let bForce = (backTarget - backHeights[i]) * (isHoney ? 0.048 : 0.12)
             backVel[i] += bForce * dtScale
-            backVel[i] *= pow(1.0 - 0.088, dtScale)
+            backVel[i] *= pow(1.0 - (isHoney ? 0.14 : 0.088), dtScale)
         }
 
         for i in 0..<columnCount {
@@ -178,7 +200,7 @@ final class WaterSimulation {
             backHeights[i] += backVel[i] * dtScale
         }
 
-        let passes = max(0, min(6, phys.lateralSmoothingPasses))
+        let passes = isHoney ? 5 : max(0, min(6, phys.lateralSmoothingPasses))
         for _ in 0..<passes {
             for i in 0..<columnCount {
                 if i > 0 {
@@ -230,42 +252,64 @@ final class WaterSimulation {
             let slope = abs(nextH - prevH)
             let rise = max(0, frontVel[i])
 
-            let generated = audio.isSilent ? 0 : (
-                sharpness * Float(foamCfg.sharpnessWeight) +
-                slope * Float(foamCfg.slopeWeight) +
-                rise * Float(foamCfg.riseWeight) +
-                localAgitation * foamAgBoost
-            )
-            let heightBoost: Float = h > 0.24 ? min(1.0, (h - 0.16) * 1.45) : 0.45
-            let targetFoam = min(1.0, generated * heightBoost)
+            if isHoney {
+                // Honey stores glossy rim sheen proportional to swell height & gentle motion.
+                let sheenTarget = audio.isSilent ? 0 : min(1.0, (h * 0.7 + abs(nextH - prevH) * 6.0) * 0.85)
+                foam[i] += (sheenTarget - foam[i]) * 0.15
 
-            if targetFoam > foam[i] {
-                foam[i] += (targetFoam - foam[i]) * 0.55
-            } else {
-                foam[i] *= foamDecay
-            }
-
-            if !audio.isSilent && particles.count < effectiveMaxParticles {
-                let breakStrength = sharpness * Float(foamCfg.sharpnessWeight) + rise * Float(foamCfg.riseWeight) + localAgitation * foamAgBoost * 0.65
-                if breakStrength > Float(partCfg.breakThreshold) && h > 0.20 && h < (maxCap - 0.02) && nextRandom() < min(Float(partCfg.spawnProbability), breakStrength * 0.28) {
-                    let isBubble = nextRandom() < Float(partCfg.bubbleRatio)
-                    let sideSlope = nextH - prevH
-                    let life: Float = isBubble ? (0.45 + nextRandom() * 0.70) : (0.28 + nextRandom() * 0.46)
-                    let sMin = Float(partCfg.sprayRadiusMin)
-                    let sSpan = max(0.1, Float(partCfg.sprayRadiusMax) - sMin)
-                    let bMin = Float(partCfg.bubbleRadiusMin)
-                    let bSpan = max(0.1, Float(partCfg.bubbleRadiusMax) - bMin)
+                // Slow rising suspended golden air bubbles trapped inside viscous honey (no sea spray!).
+                if !audio.isSilent && particles.count < 36 && h > 0.22 && nextRandom() < 0.012 * (0.4 + localAgitation) {
+                    let life: Float = 1.6 + nextRandom() * 2.2
                     let p = WaterParticle(
-                        x: u + (nextRandom() - 0.5) * 0.008,
-                        y: isBubble ? max(0.05, h - 0.04 - nextRandom() * 0.16) : min(maxCap - 0.01, h + 0.01),
-                        vx: (-sideSlope * 0.65) + (nextRandom() - 0.5) * 0.065,
-                        vy: isBubble ? (0.05 + nextRandom() * 0.14) : (0.34 + nextRandom() * 0.66 * min(1.4, breakStrength)),
-                        radius: isBubble ? (bMin + nextRandom() * bSpan) : (sMin + nextRandom() * sSpan),
+                        x: u + (nextRandom() - 0.5) * 0.02,
+                        y: max(0.06, nextRandom() * (h - 0.08)),
+                        vx: (nextRandom() - 0.5) * 0.008,
+                        vy: 0.018 + nextRandom() * 0.028,
+                        radius: 1.0 + nextRandom() * 2.1,
                         life: life,
                         maxLife: life,
-                        isBubble: isBubble
+                        isBubble: true
                     )
                     particles.append(p)
+                }
+            } else {
+                let generated = audio.isSilent ? 0 : (
+                    sharpness * Float(foamCfg.sharpnessWeight) +
+                    slope * Float(foamCfg.slopeWeight) +
+                    rise * Float(foamCfg.riseWeight) +
+                    localAgitation * foamAgBoost
+                )
+                let heightBoost: Float = h > 0.24 ? min(1.0, (h - 0.16) * 1.45) : 0.45
+                let targetFoam = min(1.0, generated * heightBoost)
+
+                if targetFoam > foam[i] {
+                    foam[i] += (targetFoam - foam[i]) * 0.55
+                } else {
+                    foam[i] *= foamDecay
+                }
+
+                if !audio.isSilent && particles.count < effectiveMaxParticles {
+                    let breakStrength = sharpness * Float(foamCfg.sharpnessWeight) + rise * Float(foamCfg.riseWeight) + localAgitation * foamAgBoost * 0.65
+                    if breakStrength > Float(partCfg.breakThreshold) && h > 0.20 && h < (maxCap - 0.02) && nextRandom() < min(Float(partCfg.spawnProbability), breakStrength * 0.28) {
+                        let isBubble = nextRandom() < Float(partCfg.bubbleRatio)
+                        let sideSlope = nextH - prevH
+                        let life: Float = isBubble ? (0.45 + nextRandom() * 0.70) : (0.28 + nextRandom() * 0.46)
+                        let sMin = Float(partCfg.sprayRadiusMin)
+                        let sSpan = max(0.1, Float(partCfg.sprayRadiusMax) - sMin)
+                        let bMin = Float(partCfg.bubbleRadiusMin)
+                        let bSpan = max(0.1, Float(partCfg.bubbleRadiusMax) - bMin)
+                        let p = WaterParticle(
+                            x: u + (nextRandom() - 0.5) * 0.008,
+                            y: isBubble ? max(0.05, h - 0.04 - nextRandom() * 0.16) : min(maxCap - 0.01, h + 0.01),
+                            vx: (-sideSlope * 0.65) + (nextRandom() - 0.5) * 0.065,
+                            vy: isBubble ? (0.05 + nextRandom() * 0.14) : (0.34 + nextRandom() * 0.66 * min(1.4, breakStrength)),
+                            radius: isBubble ? (bMin + nextRandom() * bSpan) : (sMin + nextRandom() * sSpan),
+                            life: life,
+                            maxLife: life,
+                            isBubble: isBubble
+                        )
+                        particles.append(p)
+                    }
                 }
             }
         }
