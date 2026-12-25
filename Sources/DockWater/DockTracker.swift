@@ -62,11 +62,21 @@ final class DockTracker {
         NotificationCenter.default.removeObserver(self)
     }
 
+    private static let axPromptedKey = "hasPromptedAccessibilityOnce"
+
     func requestAccessibilityPermission() {
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        let trusted = AXIsProcessTrustedWithOptions(options)
-        if !trusted, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
+        let defaults = UserDefaults.standard
+        if !defaults.bool(forKey: Self.axPromptedKey) {
+            // First time: show only macOS's native prompt (it registers DockWater in the Accessibility list
+            // and opens Settings when the user clicks "Open System Settings").
+            defaults.set(true, forKey: Self.axPromptedKey)
+            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(options)
+        } else {
+            // Subsequent clicks: macOS won't re-show the prompt, so open Accessibility Settings directly.
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                NSWorkspace.shared.open(url)
+            }
         }
         refresh(force: true)
     }
