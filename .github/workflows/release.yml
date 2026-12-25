@@ -73,6 +73,8 @@ jobs:
           fi
 
       - name: Package DMG and ZIP
+        env:
+          SKIP_DMG_UI: "1"
         run: ./scripts/make-dmg.sh
 
       - name: Download Sparkle release tools
