@@ -1,27 +1,27 @@
 {
   "dark": {
-    "backTop": [0.24, 0.39, 0.46, 0.54],
-    "backBottom": [0.10, 0.20, 0.26, 0.40],
-    "frontTop": [0.54, 0.72, 0.79, 0.82],
-    "frontMid": [0.22, 0.41, 0.51, 0.72],
-    "frontBottom": [0.09, 0.20, 0.28, 0.64],
-    "foamBand": [0.94, 0.98, 1.00, 0.80],
-    "crestStroke": [0.96, 0.99, 1.00, 0.88],
-    "foamTuft": [0.97, 0.995, 1.00, 0.94],
-    "bubble": [0.93, 0.97, 1.00, 0.64],
-    "spray": [0.98, 0.995, 1.00, 0.95]
+    "backTop": [0.02, 0.50, 1.00, 0.86],
+    "backBottom": [0.00, 0.28, 0.92, 0.76],
+    "frontTop": [0.10, 0.74, 1.00, 1.00],
+    "frontMid": [0.00, 0.52, 1.00, 1.00],
+    "frontBottom": [0.00, 0.28, 0.98, 0.98],
+    "foamBand": [0.95, 0.99, 1.00, 0.74],
+    "crestStroke": [0.97, 0.995, 1.00, 0.92],
+    "foamTuft": [0.98, 0.998, 1.00, 0.90],
+    "bubble": [0.93, 0.98, 1.00, 0.60],
+    "spray": [0.98, 0.995, 1.00, 0.93]
   },
   "light": {
-    "backTop": [0.30, 0.45, 0.54, 0.42],
-    "backBottom": [0.17, 0.29, 0.36, 0.32],
-    "frontTop": [0.42, 0.59, 0.68, 0.70],
-    "frontMid": [0.24, 0.41, 0.51, 0.62],
-    "frontBottom": [0.13, 0.25, 0.33, 0.54],
-    "foamBand": [0.98, 0.995, 1.00, 0.88],
+    "backTop": [0.02, 0.52, 1.00, 0.80],
+    "backBottom": [0.00, 0.28, 0.92, 0.70],
+    "frontTop": [0.08, 0.70, 1.00, 1.00],
+    "frontMid": [0.00, 0.48, 1.00, 0.98],
+    "frontBottom": [0.00, 0.24, 0.96, 0.95],
+    "foamBand": [0.98, 0.995, 1.00, 0.80],
     "crestStroke": [0.99, 0.998, 1.00, 0.94],
-    "foamTuft": [0.995, 0.998, 1.00, 0.97],
-    "bubble": [0.96, 0.985, 1.00, 0.68],
-    "spray": [0.995, 1.00, 1.00, 0.98]
+    "foamTuft": [0.995, 0.998, 1.00, 0.94],
+    "bubble": [0.96, 0.99, 1.00, 0.64],
+    "spray": [0.995, 1.00, 1.00, 0.95]
   },
   "physics": {
     "baseLevelActive": 0.13,
@@ -45,25 +45,25 @@
     "agitationSpeed": 1.28
   },
   "foam": {
-    "sharpnessWeight": 38.0,
+    "sharpnessWeight": 40.0,
     "slopeWeight": 5.8,
-    "riseWeight": 19.0,
+    "riseWeight": 20.0,
     "agitationBoost": 0.34,
-    "decayPerFrame": 0.946,
-    "bandThickness": 8.0,
-    "tuftThreshold": 0.20,
-    "tuftSize": 2.1,
+    "decayPerFrame": 0.948,
+    "bandThickness": 7.5,
+    "tuftThreshold": 0.21,
+    "tuftSize": 1.90,
     "crestLineWidth": 1.5
   },
   "particles": {
-    "maxCount": 130,
-    "breakThreshold": 0.42,
+    "maxCount": 115,
+    "breakThreshold": 0.40,
     "spawnProbability": 0.34,
     "bubbleRatio": 0.36,
     "sprayGravity": 2.40,
-    "sprayRadiusMin": 0.8,
+    "sprayRadiusMin": 0.80,
     "sprayRadiusMax": 1.95,
-    "bubbleRadiusMin": 0.7,
-    "bubbleRadiusMax": 1.55
+    "bubbleRadiusMin": 0.70,
+    "bubbleRadiusMax": 1.50
   }
 }

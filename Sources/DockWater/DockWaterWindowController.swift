@@ -68,6 +68,7 @@ final class DockWaterWindowController {
         foam: [Float],
         particles: [WaterParticle],
         sandGrains: [SandGrain],
+        pour: PourSnapshot = PourSnapshot(),
         visualConfig: VisualConfig,
         style: VisualStyle,
         opacity: CGFloat,
@@ -92,6 +93,7 @@ final class DockWaterWindowController {
         waterView.foam = foam
         waterView.particles = particles
         waterView.sandGrains = sandGrains
+        waterView.pour = pour
         waterView.visualConfig = visualConfig
         waterView.style = style
         waterView.opacityScale = opacity

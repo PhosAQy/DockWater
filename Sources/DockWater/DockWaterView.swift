@@ -1,7 +1,7 @@
 import AppKit
 
 final class DockWaterView: NSView {
-    private let colorSpace = CGColorSpaceCreateDeviceRGB()
+    private let colorSpace = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
     private var cachedSandTexture: CGImage?
     private var cachedSandIsDark: Bool?
 
@@ -13,8 +13,9 @@ final class DockWaterView: NSView {
     var foam: [Float] = []
     var particles: [WaterParticle] = []
     var sandGrains: [SandGrain] = []
+    var pour: PourSnapshot = PourSnapshot()
     var visualConfig: VisualConfig = .default
-    var style: VisualStyle = .ocean
+    var style: VisualStyle = .clearWater
 
     override var isOpaque: Bool { false }
 
@@ -39,19 +40,183 @@ final class DockWaterView: NSView {
 
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         switch style {
+        case .clearWater:
+            drawOcean(ctx: ctx, alpha: alpha, isDark: isDark, palette: Self.clearWaterPalette(isDark: isDark))
         case .ocean:
-            drawOcean(ctx: ctx, alpha: alpha, isDark: isDark)
+            drawOcean(ctx: ctx, alpha: min(1.0, alpha * 1.32), isDark: isDark, palette: isDark ? visualConfig.dark : visualConfig.light)
         case .honey:
             drawHoney(ctx: ctx, alpha: alpha, isDark: isDark)
         case .dune:
             drawDune(ctx: ctx, alpha: alpha, isDark: isDark)
         }
 
+        if pour.active {
+            drawPourStream(ctx: ctx, alpha: style == .ocean ? min(1.0, alpha * 1.32) : alpha, isDark: isDark)
+        }
+
         ctx.restoreGState()
     }
 
-    private func drawOcean(ctx: CGContext, alpha: CGFloat, isDark: Bool) {
-        let pal = isDark ? visualConfig.dark : visualConfig.light
+    private func drawPourStream(ctx: CGContext, alpha: CGFloat, isDark: Bool) {
+        let w = bounds.width
+        let h = bounds.height
+        let streamX = pour.topX * w
+        let ceilingY = 0.895 * h
+        let yTop = min(ceilingY, max(0, pour.streamTop * h))
+        let yBot = min(yTop, max(0, pour.streamBottom * h))
+        let sW = pour.streamWidth
+        let ap = pour.aperture
+
+        // Draw recessed glass opening (洞口) cleanly inside the Dock top border so stream never clips out.
+        if ap > 0.02 {
+            let holeRX: CGFloat = (style == .honey ? 9.5 : 8.2) * ap
+            let holeRY: CGFloat = (style == .honey ? 3.2 : 2.8) * ap
+            let holeRect = CGRect(x: streamX - holeRX, y: ceilingY - holeRY, width: holeRX * 2, height: holeRY * 2)
+
+            // Soft recessed outer bezel highlight
+            let ringRect = holeRect.insetBy(dx: -1.1, dy: -0.9)
+            ctx.setStrokeColor(NSColor(calibratedWhite: 1.0, alpha: (isDark ? 0.28 : 0.62) * alpha * ap).cgColor)
+            ctx.setLineWidth(1.0)
+            ctx.strokeEllipse(in: ringRect)
+
+            // Dark hollow interior depth
+            ctx.setFillColor(NSColor(calibratedWhite: 0.04, alpha: (isDark ? 0.68 : 0.34) * alpha * ap).cgColor)
+            ctx.fillEllipse(in: holeRect)
+        }
+
+        guard yTop - yBot > 1.5 && sW > 0.02 else { return }
+
+        let midY = (yTop + yBot) * 0.5
+        if style == .dune {
+            // Pouring dry matte sand speckles cascading strictly out of the top opening onto the growing heap.
+            let p0 = CGMutablePath()
+            let p1 = CGMutablePath()
+            let p2 = CGMutablePath()
+            let count = 28
+            for k in 0..<count {
+                let raw = (CGFloat(k) / CGFloat(count) + pour.phase * 2.2).truncatingRemainder(dividingBy: 1.0)
+                let y = yTop - raw * (yTop - yBot)
+                var hash = UInt32(truncatingIfNeeded: k &* 2654435761)
+                hash ^= hash >> 13; hash &*= 0x5BD1E995; hash ^= hash >> 15
+                let jx = (CGFloat(hash & 0xFF) / 255.0 - 0.5) * (4.6 * sW + raw * 3.0)
+                let r = 0.85 + CGFloat((hash >> 8) & 0xFF) / 255.0 * 0.72
+                let rect = CGRect(x: streamX + jx - r, y: y - r, width: r * 2, height: r * 2)
+                switch k % 3 {
+                case 0: p0.addEllipse(in: rect)
+                case 1: p1.addEllipse(in: rect)
+                default: p2.addEllipse(in: rect)
+                }
+            }
+            let c0 = NSColor(calibratedRed: 0.95, green: 0.88, blue: 0.71, alpha: 0.92 * alpha)
+            let c1 = NSColor(calibratedRed: 0.82, green: 0.68, blue: 0.48, alpha: 0.92 * alpha)
+            let c2 = NSColor(calibratedRed: 0.56, green: 0.43, blue: 0.28, alpha: 0.90 * alpha)
+            for (path, col) in [(p2, c2), (p1, c1), (p0, c0)] where !path.isEmpty {
+                ctx.addPath(path); ctx.setFillColor(col.cgColor); ctx.fillPath()
+            }
+            return
+        }
+
+        // Plumb vertical liquid stream emerging strictly from INSIDE the oval opening (zero border clipping!).
+        let topHalf: CGFloat = (style == .honey ? 5.2 : 4.2) * sW
+        let botHalf: CGFloat = (style == .honey ? 3.2 : 2.4) * sW
+        let streamPath = CGMutablePath()
+        streamPath.move(to: CGPoint(x: streamX - topHalf, y: yTop))
+        streamPath.addQuadCurve(to: CGPoint(x: streamX - botHalf, y: yBot), control: CGPoint(x: streamX - (topHalf + botHalf) * 0.44, y: midY))
+        streamPath.addLine(to: CGPoint(x: streamX + botHalf, y: yBot))
+        streamPath.addQuadCurve(to: CGPoint(x: streamX + topHalf, y: yTop), control: CGPoint(x: streamX + (topHalf + botHalf) * 0.44, y: midY))
+        streamPath.closeSubpath()
+
+        let bodyColor: NSColor
+        let sheenColor: NSColor
+        switch style {
+        case .clearWater:
+            bodyColor = isDark
+                ? NSColor(displayP3Red: 0.86, green: 0.94, blue: 1.00, alpha: 0.46 * alpha)
+                : NSColor(displayP3Red: 0.66, green: 0.80, blue: 0.94, alpha: 0.40 * alpha)
+            sheenColor = NSColor(displayP3Red: 1.00, green: 1.00, blue: 1.00, alpha: 0.85 * alpha)
+        case .ocean:
+            bodyColor = NSColor(displayP3Red: 0.04, green: 0.58, blue: 1.00, alpha: 0.96 * alpha)
+            sheenColor = NSColor(displayP3Red: 0.86, green: 0.97, blue: 1.00, alpha: 0.92 * alpha)
+        default: // honey
+            bodyColor = NSColor(displayP3Red: 1.00, green: 0.84, blue: 0.14, alpha: 0.95 * alpha)
+            sheenColor = NSColor(displayP3Red: 1.00, green: 0.98, blue: 0.72, alpha: 0.88 * alpha)
+        }
+
+        ctx.addPath(streamPath)
+        ctx.setFillColor(bodyColor.cgColor)
+        ctx.fillPath()
+
+        // Specular animated shimmer line running straight down the vertical stream.
+        let sheenPath = CGMutablePath()
+        sheenPath.move(to: CGPoint(x: streamX - topHalf * 0.34, y: yTop))
+        sheenPath.addLine(to: CGPoint(x: streamX - botHalf * 0.30, y: yBot))
+        ctx.addPath(sheenPath)
+        ctx.setStrokeColor(sheenColor.cgColor)
+        ctx.setLineWidth(max(0.8, 1.25 * sW))
+        ctx.setLineCap(.round)
+        ctx.setLineDash(phase: -pour.phase * 95.0, lengths: [10.0, 5.0])
+        ctx.strokePath()
+        ctx.setLineDash(phase: 0, lengths: [])
+
+        // Tiny bright impact crown collar where the vertical stream meets the rising pool.
+        if pour.streamTop > 0.86 && yBot < h * 0.80 {
+            let rx = (style == .honey ? 5.6 : 6.8) * sW
+            let ry: CGFloat = (style == .honey ? 2.0 : 2.6) * sW
+            ctx.setFillColor(sheenColor.cgColor)
+            ctx.fillEllipse(in: CGRect(x: streamX - rx, y: max(0, yBot - ry * 0.4), width: rx * 2, height: ry * 1.4))
+        }
+
+        // Re-stroke front lip arc of the recessed hole slightly so the stream looks tucked INSIDE it!
+        if ap > 0.02 && pour.streamTop > 0.86 {
+            let holeRX: CGFloat = (style == .honey ? 9.5 : 8.2) * ap
+            let holeRY: CGFloat = (style == .honey ? 3.2 : 2.8) * ap
+            let frontLip = CGMutablePath()
+            frontLip.addArc(
+                center: .zero,
+                radius: holeRX,
+                startAngle: .pi,
+                endAngle: 0,
+                clockwise: true,
+                transform: CGAffineTransform(translationX: streamX, y: ceilingY).scaledBy(x: 1, y: holeRY / max(0.1, holeRX))
+            )
+            ctx.addPath(frontLip)
+            ctx.setStrokeColor(NSColor(calibratedWhite: 1.0, alpha: (isDark ? 0.32 : 0.68) * alpha * ap).cgColor)
+            ctx.setLineWidth(0.95)
+            ctx.strokePath()
+        }
+    }
+
+    private static let clearWaterDark = PaletteConfig(
+        backTop: [0.80, 0.89, 0.96, 0.22],
+        backBottom: [0.58, 0.72, 0.84, 0.08],
+        frontTop: [0.94, 0.98, 1.00, 0.44],
+        frontMid: [0.76, 0.87, 0.96, 0.22],
+        frontBottom: [0.52, 0.68, 0.82, 0.14],
+        foamBand: [0.97, 0.995, 1.00, 0.56],
+        crestStroke: [1.00, 1.00, 1.00, 0.88],
+        foamTuft: [0.98, 0.995, 1.00, 0.82],
+        bubble: [0.95, 0.985, 1.00, 0.58],
+        spray: [0.99, 0.998, 1.00, 0.90]
+    )
+
+    private static let clearWaterLight = PaletteConfig(
+        backTop: [0.56, 0.70, 0.84, 0.18],
+        backBottom: [0.36, 0.52, 0.68, 0.07],
+        frontTop: [0.70, 0.82, 0.92, 0.36],
+        frontMid: [0.48, 0.64, 0.80, 0.19],
+        frontBottom: [0.30, 0.46, 0.62, 0.12],
+        foamBand: [1.00, 1.00, 1.00, 0.68],
+        crestStroke: [1.00, 1.00, 1.00, 0.94],
+        foamTuft: [1.00, 1.00, 1.00, 0.88],
+        bubble: [1.00, 1.00, 1.00, 0.64],
+        spray: [1.00, 1.00, 1.00, 0.92]
+    )
+
+    private static func clearWaterPalette(isDark: Bool) -> PaletteConfig {
+        isDark ? clearWaterDark : clearWaterLight
+    }
+
+    private func drawOcean(ctx: CGContext, alpha: CGFloat, isDark: Bool, palette pal: PaletteConfig) {
         let foamCfg = visualConfig.foam
 
         // 1. Deep background coastal swell

@@ -20,17 +20,12 @@ struct ControlPopoverView: View {
         VStack(alignment: .leading, spacing: 12) {
             // Header
             HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text("DockWater")
-                            .font(.system(size: 13, weight: .semibold))
-                        Text(appVersion)
-                            .font(.system(size: 10).monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                    }
-                    Text(state.audioStatus.label)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text("DockWater")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text(appVersion)
+                        .font(.system(size: 10).monospacedDigit())
+                        .foregroundStyle(.tertiary)
                 }
                 Spacer()
                 Toggle("", isOn: $settings.isEnabled)
@@ -41,18 +36,19 @@ struct ControlPopoverView: View {
 
             Divider()
 
-            // Style selector (1x3 compact swatch row)
+            // Style selector (2x2 compact swatch grid)
             VStack(alignment: .leading, spacing: 7) {
                 Text("样式")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
 
-                HStack(spacing: 8) {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                     ForEach(VisualStyle.allCases) { style in
                         let isSelected = (settings.selectedStyle == style)
                         let tint: Color = {
                             switch style {
-                            case .ocean: return Color(red: 0.28, green: 0.56, blue: 0.68)
+                            case .clearWater: return Color(red: 0.56, green: 0.66, blue: 0.78)
+                            case .ocean: return Color(red: 0.08, green: 0.52, blue: 0.96)
                             case .honey: return Color(red: 0.90, green: 0.66, blue: 0.12)
                             case .dune: return Color(red: 0.74, green: 0.58, blue: 0.40)
                             }

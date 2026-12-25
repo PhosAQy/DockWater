@@ -2,6 +2,7 @@ import Foundation
 import Combine
 
 enum VisualStyle: String, CaseIterable, Identifiable {
+    case clearWater
     case ocean
     case honey
     case dune
@@ -10,6 +11,7 @@ enum VisualStyle: String, CaseIterable, Identifiable {
 
     var displayName: String {
         switch self {
+        case .clearWater: return "清水"
         case .ocean: return "海浪"
         case .honey: return "蜂蜜"
         case .dune: return "流沙"
@@ -18,6 +20,7 @@ enum VisualStyle: String, CaseIterable, Identifiable {
 
     var symbolName: String {
         switch self {
+        case .clearWater: return "drop"
         case .ocean: return "water.waves"
         case .honey: return "drop.fill"
         case .dune: return "mountain.2.fill"
@@ -88,13 +91,13 @@ final class SettingsStore: ObservableObject {
     private init() {
         defaults.register(defaults: [
             "isEnabled": true,
-            "selectedStyle": VisualStyle.ocean.rawValue,
+            "selectedStyle": VisualStyle.clearWater.rawValue,
             "demoMode": false,
             "opacity": 0.72,
             "stereoWeight": 0.85,
             "freqWeight": 0.90,
             "smoothness": 0.52,
-            "autoFadeWhenSilent": true,
+            "autoFadeWhenSilent": false,
             "widthAdjust": 0.0,
             "heightAdjust": 0.0,
             "yOffsetAdjust": 0.0,
@@ -102,7 +105,7 @@ final class SettingsStore: ObservableObject {
         ])
 
         isEnabled = defaults.bool(forKey: "isEnabled")
-        selectedStyle = VisualStyle(rawValue: defaults.string(forKey: "selectedStyle") ?? "") ?? .ocean
+        selectedStyle = VisualStyle(rawValue: defaults.string(forKey: "selectedStyle") ?? "") ?? .clearWater
         demoMode = defaults.bool(forKey: "demoMode")
         opacity = defaults.double(forKey: "opacity")
         stereoWeight = defaults.double(forKey: "stereoWeight")

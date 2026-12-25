@@ -18,7 +18,7 @@ struct PaletteConfig: Codable {
         let g = arr.count > 1 ? arr[1] : 0.6
         let b = arr.count > 2 ? arr[2] : 0.7
         let a = (arr.count > 3 ? arr[3] : 0.6) * Double(alphaScale)
-        return NSColor(calibratedRed: r, green: g, blue: b, alpha: max(0, min(1, a))).cgColor
+        return NSColor(displayP3Red: r, green: g, blue: b, alpha: max(0, min(1, a))).cgColor
     }
 }
 
@@ -77,28 +77,28 @@ struct VisualConfig: Codable {
 
     static let `default` = VisualConfig(
         dark: PaletteConfig(
-            backTop: [0.24, 0.39, 0.46, 0.52],
-            backBottom: [0.10, 0.20, 0.26, 0.38],
-            frontTop: [0.54, 0.72, 0.79, 0.80],
-            frontMid: [0.22, 0.41, 0.51, 0.70],
-            frontBottom: [0.09, 0.20, 0.28, 0.62],
-            foamBand: [0.93, 0.97, 0.99, 0.72],
-            crestStroke: [0.95, 0.98, 1.00, 0.82],
-            foamTuft: [0.96, 0.99, 1.00, 0.90],
-            bubble: [0.92, 0.96, 0.99, 0.56],
-            spray: [0.97, 0.99, 1.00, 0.92]
+            backTop: [0.02, 0.50, 1.00, 0.86],
+            backBottom: [0.00, 0.28, 0.92, 0.76],
+            frontTop: [0.10, 0.74, 1.00, 1.00],
+            frontMid: [0.00, 0.52, 1.00, 1.00],
+            frontBottom: [0.00, 0.28, 0.98, 0.98],
+            foamBand: [0.95, 0.99, 1.00, 0.74],
+            crestStroke: [0.97, 0.995, 1.00, 0.92],
+            foamTuft: [0.98, 0.998, 1.00, 0.90],
+            bubble: [0.93, 0.98, 1.00, 0.60],
+            spray: [0.98, 0.995, 1.00, 0.93]
         ),
         light: PaletteConfig(
-            backTop: [0.30, 0.45, 0.54, 0.40],
-            backBottom: [0.17, 0.29, 0.36, 0.30],
-            frontTop: [0.42, 0.59, 0.68, 0.68],
-            frontMid: [0.24, 0.41, 0.51, 0.60],
-            frontBottom: [0.13, 0.25, 0.33, 0.52],
-            foamBand: [0.97, 0.99, 1.00, 0.82],
-            crestStroke: [0.98, 0.995, 1.00, 0.90],
-            foamTuft: [0.99, 0.995, 1.00, 0.95],
-            bubble: [0.95, 0.98, 1.00, 0.62],
-            spray: [0.99, 0.998, 1.00, 0.96]
+            backTop: [0.02, 0.52, 1.00, 0.80],
+            backBottom: [0.00, 0.28, 0.92, 0.70],
+            frontTop: [0.08, 0.70, 1.00, 1.00],
+            frontMid: [0.00, 0.48, 1.00, 0.98],
+            frontBottom: [0.00, 0.24, 0.96, 0.95],
+            foamBand: [0.98, 0.995, 1.00, 0.80],
+            crestStroke: [0.99, 0.998, 1.00, 0.94],
+            foamTuft: [0.995, 0.998, 1.00, 0.94],
+            bubble: [0.96, 0.99, 1.00, 0.64],
+            spray: [0.995, 1.00, 1.00, 0.95]
         ),
         physics: PhysicsConfig(),
         foam: FoamConfig(),

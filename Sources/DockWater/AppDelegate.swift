@@ -20,6 +20,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastLoggedGeometry: DockGeometry?
     private var lastGeometryLogTime: TimeInterval = 0
     private var isUnlocked = false
+    private var wasEnabled = false
+    private lazy var displayedStyle: VisualStyle = settings.selectedStyle
+    private var pendingPourStyle: VisualStyle?
     private var audioTapRequested = false
 
     private static let audioConfirmedKey = "audioPermissionConfirmed"
@@ -129,6 +132,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showPermissionGate(autoProbeAudioIfAXGranted: Bool) {
         isUnlocked = false
+        wasEnabled = false
+        pendingPourStyle = nil
         renderTimer?.invalidate()
         renderTimer = nil
         windowController.hide()
@@ -246,24 +251,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dockTracker.tick(now: now)
         visualConfigLoader.tick(now: now)
 
-        guard settings.isEnabled else {
-            windowController.updateFrame(
-                frontHeights: simulation.frontHeights,
-                backHeights: simulation.backHeights,
-                foam: simulation.foam,
-                particles: simulation.particles,
-                sandGrains: simulation.sandGrains,
-                visualConfig: visualConfigLoader.current,
-                style: settings.selectedStyle,
-                opacity: CGFloat(settings.opacity),
-                visibility: 0,
-                enabled: false
-            )
+        let snap = audioEngine.snapshot(dt: dt, demoMode: settings.demoMode)
+
+        if !settings.isEnabled {
+            wasEnabled = false
+            pendingPourStyle = nil
+            // Keep original smooth fade-out when turned off, then idle completely at visibility == 0.
+            if simulation.visibility > 0.005 {
+                simulation.step(audio: snap, settings: settings, config: visualConfigLoader.current, style: displayedStyle, forceFadeOut: true, dt: dt)
+                windowController.updateFrame(
+                    frontHeights: simulation.frontHeights,
+                    backHeights: simulation.backHeights,
+                    foam: simulation.foam,
+                    particles: simulation.particles,
+                    sandGrains: simulation.sandGrains,
+                    pour: simulation.pourSnapshot,
+                    visualConfig: visualConfigLoader.current,
+                    style: displayedStyle,
+                    opacity: CGFloat(settings.opacity),
+                    visibility: CGFloat(simulation.visibility),
+                    enabled: true
+                )
+            } else {
+                windowController.updateFrame(
+                    frontHeights: simulation.frontHeights,
+                    backHeights: simulation.backHeights,
+                    foam: simulation.foam,
+                    particles: simulation.particles,
+                    sandGrains: simulation.sandGrains,
+                    pour: PourSnapshot(),
+                    visualConfig: visualConfigLoader.current,
+                    style: displayedStyle,
+                    opacity: CGFloat(settings.opacity),
+                    visibility: 0,
+                    enabled: false
+                )
+            }
             return
         }
 
-        let snap = audioEngine.snapshot(dt: dt, demoMode: settings.demoMode)
-        simulation.step(audio: snap, settings: settings, config: visualConfigLoader.current, style: settings.selectedStyle, dt: dt)
+        // Turning ON from off/initial launch: wait out any residual fade-out, then pour in from top-left.
+        if !wasEnabled {
+            wasEnabled = true
+            if simulation.visibility <= 0.02 {
+                displayedStyle = settings.selectedStyle
+                pendingPourStyle = nil
+                simulation.triggerPourIn(style: displayedStyle)
+            } else {
+                pendingPourStyle = settings.selectedStyle
+            }
+        } else if settings.selectedStyle != displayedStyle {
+            // Style switched: fade out the current liquid first, then pour in the newly selected one.
+            pendingPourStyle = settings.selectedStyle
+        } else if pendingPourStyle != nil && settings.selectedStyle == displayedStyle && simulation.visibility > 0.02 {
+            // User switched back to current style before fade finished.
+            pendingPourStyle = nil
+        }
+
+        var forceFadeOut = false
+        if let target = pendingPourStyle {
+            if simulation.visibility <= 0.02 {
+                displayedStyle = target
+                pendingPourStyle = nil
+                simulation.triggerPourIn(style: displayedStyle)
+            } else {
+                forceFadeOut = true
+            }
+        }
+
+        simulation.step(audio: snap, settings: settings, config: visualConfigLoader.current, style: displayedStyle, forceFadeOut: forceFadeOut, dt: dt)
 
         windowController.updateFrame(
             frontHeights: simulation.frontHeights,
@@ -271,8 +327,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             foam: simulation.foam,
             particles: simulation.particles,
             sandGrains: simulation.sandGrains,
+            pour: simulation.pourSnapshot,
             visualConfig: visualConfigLoader.current,
-            style: settings.selectedStyle,
+            style: displayedStyle,
             opacity: CGFloat(settings.opacity),
             visibility: CGFloat(simulation.visibility),
             enabled: true
