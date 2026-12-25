@@ -32,6 +32,20 @@ struct PourSnapshot {
     var phase: CGFloat = 0.0
 }
 
+struct PointerInteraction {
+    var active: Bool = false
+    var u: Float = 0.5        // normalized 0...1 along Dock width
+    var speedU: Float = 0.0   // normalized horizontal velocity (dock widths / sec)
+    var proximity: Float = 0  // 0...1 falloff when near/over the Dock capsule
+    var halfWidthU: Float = 0.049 // ~1.5 Dock icons full width dynamically scaled to Dock geometry
+}
+
+private struct BassRipple {
+    var centerU: Float
+    var age: Float
+    var strength: Float
+}
+
 final class WaterSimulation {
     let columnCount = 200
     private(set) var frontHeights: [Float]
@@ -51,6 +65,19 @@ final class WaterSimulation {
     private var shimmerPhase: Float = 0
     private var pourElapsed: Float = 10.0
     private var pourDuration: Float = 1.75
+    // Subtle interactive physics: track-change swell & bass-hit horizontal ripples
+    private var trackWavePos: Float = -1.0
+    private var bassRipples: [BassRipple] = []
+    private var smoothBass: Float = 0.12
+    private var bassRippleCooldown: Float = 0.0
+    // Universal audio-gap track-change detector (works for NeteaseMusic 3.x, browsers, etc.).
+    private var quietGapDuration: Float = 0.0
+    private var trackGapCooldown: Float = 0.0
+    private var hasSeenAudioBefore: Bool = false
+    // Smooth eased pointer press-down (0 -> 1 gradually when cursor enters Dock).
+    private var pointerDepth: Float = 0.0
+    private var smoothPointerU: Float = 0.5
+    private var smoothPointerHalfWidthU: Float = 0.049
     private var rngState: UInt64 = 0x9E3779B97F4A7C15
     private let maxParticles = 160
     private let maxSandAirborne = 360
@@ -201,7 +228,11 @@ final class WaterSimulation {
         pourSnapshot = PourSnapshot(active: true, aperture: 0.0, streamTop: 0.895, streamBottom: 0.895, streamWidth: 0.0, topX: 0.088, impactX: 0.088, phase: 0)
     }
 
-    func step(audio: AudioSnapshot, settings: SettingsStore, config: VisualConfig, style: VisualStyle, forceFadeOut: Bool = false, dt: Float) {
+    func triggerTrackChangeSwell() {
+        trackWavePos = -0.06
+    }
+
+    func step(audio: AudioSnapshot, settings: SettingsStore, config: VisualConfig, style: VisualStyle, forceFadeOut: Bool = false, pointer: PointerInteraction = PointerInteraction(), dt: Float) {
         if style != lastStyle {
             lastStyle = style
             particles.removeAll(keepingCapacity: true)
@@ -214,6 +245,71 @@ final class WaterSimulation {
         let clampedDT = min(0.033, max(0.001, dt))
         let dtScale = clampedDT * 60.0
         shimmerPhase += clampedDT
+
+        // Advance track-change passing swell wave (sweeps visibly left -> right over ~1.05s).
+        if trackWavePos >= -0.15 {
+            trackWavePos += clampedDT * 1.15
+            if trackWavePos > 1.24 {
+                trackWavePos = -1.0
+            }
+        }
+
+        // Universal audio-gap detector for players without distributed notifications (e.g. NeteaseMusic 3.x, web players).
+        if trackGapCooldown > 0 {
+            trackGapCooldown = max(0, trackGapCooldown - clampedDT)
+        }
+        let overallEnergy = max(audio.energyL, audio.energyR)
+        if !audio.isSilent && overallEnergy > 0.16 {
+            if hasSeenAudioBefore && quietGapDuration >= 0.16 && quietGapDuration <= 5.0 && trackGapCooldown <= 0 && !forceFadeOut && pourElapsed >= pourDuration {
+                triggerTrackChangeSwell()
+                trackGapCooldown = 2.2
+            }
+            hasSeenAudioBefore = true
+            quietGapDuration = 0
+        } else if overallEnergy < 0.06 {
+            quietGapDuration += clampedDT
+        }
+
+        // Detect crisp low-frequency bass transient (40–130 Hz) and emit a clearly visible horizontal ripple.
+        if bassRippleCooldown > 0 {
+            bassRippleCooldown = max(0, bassRippleCooldown - clampedDT)
+        }
+        let bassCount = min(7, min(audio.bandsL.count, audio.bandsR.count))
+        var bassEnergy: Float = 0
+        if !audio.isSilent && bassCount > 0 {
+            var sum: Float = 0
+            var peakB: Float = 0
+            for b in 0..<bassCount {
+                let l = audio.bandsL[b]
+                let r = audio.bandsR[b]
+                let v = max(l, r) * 0.6 + (l + r) * 0.2
+                sum += v
+                if b < 5 && v > peakB { peakB = v }
+            }
+            let avgB = sum / Float(bassCount)
+            bassEnergy = max(avgB, peakB * 0.85)
+        }
+        let bassDelta = bassEnergy - smoothBass
+        let bassRate: Float = bassEnergy > smoothBass ? 0.045 : 0.065
+        smoothBass += bassDelta * min(1.0, bassRate * dtScale)
+        if !audio.isSilent && !forceFadeOut && pourElapsed >= pourDuration && bassRippleCooldown <= 0 && bassEnergy > 0.24 && bassDelta > 0.075 {
+            let strength = min(1.0, max(0.55, bassDelta / 0.18))
+            bassRipples.append(BassRipple(centerU: 0.10, age: 0, strength: strength))
+            if bassRipples.count > 3 {
+                bassRipples.removeFirst()
+            }
+            bassRippleCooldown = 0.28
+        }
+        if !bassRipples.isEmpty {
+            var idx = bassRipples.count - 1
+            while idx >= 0 {
+                bassRipples[idx].age += clampedDT
+                if bassRipples[idx].age > 0.95 {
+                    bassRipples.remove(at: idx)
+                }
+                idx -= 1
+            }
+        }
 
         if forceFadeOut && pourElapsed < pourDuration {
             pourElapsed = pourDuration
@@ -245,10 +341,33 @@ final class WaterSimulation {
             visibility = 0.0
         }
 
+        // Ease pointer press-down smoothly over ~0.28s after cursor enters the Dock (no abrupt snap).
+        let targetDepth: Float = (!forceFadeOut && !isPouring && pointer.active) ? pointer.proximity : 0.0
+        let depthRate: Float = targetDepth > pointerDepth ? 0.095 : 0.065
+        pointerDepth += (targetDepth - pointerDepth) * min(1.0, depthRate * dtScale)
+        if pointerDepth < 0.004 && targetDepth == 0 {
+            pointerDepth = 0
+        }
+        if pointer.active {
+            if pointerDepth < 0.05 {
+                smoothPointerU = pointer.u
+            } else {
+                smoothPointerU += (pointer.u - smoothPointerU) * min(1.0, 0.28 * dtScale)
+            }
+            smoothPointerHalfWidthU = pointer.halfWidthU
+        }
+        let effectivePointer = PointerInteraction(
+            active: pointerDepth > 0.004,
+            u: smoothPointerU,
+            speedU: pointer.speedU,
+            proximity: pointerDepth,
+            halfWidthU: smoothPointerHalfWidthU
+        )
+
         if style == .dune {
-            stepSolidSand(audio: audio, maxCap: max(0.45, min(0.86, Float(config.physics.maxHeight) + 0.10)), pourT: isPouring ? pourT : nil, dt: clampedDT, dtScale: dtScale)
+            stepSolidSand(audio: audio, maxCap: max(0.45, min(0.86, Float(config.physics.maxHeight) + 0.10)), pourT: isPouring ? pourT : nil, pointer: effectivePointer, dt: clampedDT, dtScale: dtScale)
         } else {
-            stepLiquid(audio: audio, settings: settings, config: config, style: style, pourT: isPouring ? pourT : nil, dt: clampedDT, dtScale: dtScale)
+            stepLiquid(audio: audio, settings: settings, config: config, style: style, pourT: isPouring ? pourT : nil, pointer: effectivePointer, dt: clampedDT, dtScale: dtScale)
         }
 
         updatePourSnapshot(isPouring: isPouring, pourT: pourT)
@@ -296,7 +415,7 @@ final class WaterSimulation {
 
     // MARK: - Solid Granular Sand (Heightfield Dune Pile + Angle of Repose + Airborne Spray)
 
-    private func stepSolidSand(audio: AudioSnapshot, maxCap: Float, pourT: Float?, dt: Float, dtScale: Float) {
+    private func stepSolidSand(audio: AudioSnapshot, maxCap: Float, pourT: Float?, pointer: PointerInteraction, dt: Float, dtScale: Float) {
         let count = columnCount
         if sandBins.count != count {
             initSandBed()
@@ -319,6 +438,43 @@ final class WaterSimulation {
 
             let rest = restingSandHeight(u: u)
             var target = min(maxCap, rest + lvl * 0.48)
+            // Track-change swell visibly rolls a clean dune wave left -> right.
+            if trackWavePos >= -0.15 && pourT == nil {
+                let d = (u - trackWavePos) / 0.095
+                let ridge = exp(-(d * d)) * 0.22
+                target = min(maxCap, max(target + ridge * 0.72, 0.38 + ridge * 0.45))
+            }
+            // Visible horizontal seismic pulse from bass transients.
+            if pourT == nil && !bassRipples.isEmpty {
+                var pulse: Float = 0
+                for r in bassRipples {
+                    let radius = r.age * 1.25
+                    let front = abs(abs(u - r.centerU) - radius)
+                    if front < 0.095 {
+                        let decay = pow(max(0, 1.0 - r.age / 0.95), 0.65)
+                        pulse += (1.0 - front / 0.095) * decay * r.strength * 0.13
+                    }
+                }
+                target = min(maxCap, target + pulse)
+            }
+            // Natural C-infinity curved thumb-press trough (no flat bottom) + twin rounded displaced sand shoulders.
+            var pressMask: Float = 0
+            if pourT == nil && pointer.active && pointer.proximity > 0.02 {
+                let ad = abs(u - pointer.u)
+                let hw = max(0.028, pointer.halfWidthU)
+                let cg: Float = ad / (hw * 0.66)
+                if cg < 2.6 {
+                    pressMask = exp(-(cg * cg)) * pointer.proximity
+                }
+                let ridgeCenter = hw * 1.20
+                let rg: Float = (ad - ridgeCenter) / (hw * 0.48)
+                if abs(rg) < 2.3 {
+                    target = min(maxCap, target + exp(-(rg * rg)) * 0.155 * pointer.proximity)
+                }
+            }
+            if pressMask > 0.001 {
+                target = target * (1.0 - pressMask) + 0.082 * pressMask
+            }
             if let pt = pourT {
                 let flowProg = max(0, min(1.0, (pt - 0.09) / 0.72))
                 let rightEdge: Float = 0.088 + flowProg * 0.95
@@ -331,7 +487,7 @@ final class WaterSimulation {
                     target *= (0.45 + 0.55 * nose)
                 }
             }
-            let rate = target > sandBins[i] ? riseRate : fallRate
+            let rate = pressMask > 0.2 ? min(1.0, 0.58 * dtScale) : (target > sandBins[i] ? riseRate : fallRate)
             sandBins[i] += (target - sandBins[i]) * rate
         }
 
@@ -353,11 +509,24 @@ final class WaterSimulation {
         }
 
         let floorSand: Float = pourT != nil ? 0.002 : 0.105
+        let pressedSandFloor: Float = 0.082
         for i in 0..<count {
-            sandBins[i] = max(floorSand, min(maxCap, sandBins[i]))
+            var localFloor = floorSand
+            if pourT == nil && pointer.active && pointer.proximity > 0.02 {
+                let u = Float(i) / Float(count - 1)
+                let ad = abs(u - pointer.u)
+                let hw = max(0.028, pointer.halfWidthU)
+                let cg: Float = ad / (hw * 0.66)
+                if cg < 2.6 {
+                    let m = exp(-(cg * cg)) * pointer.proximity
+                    sandBins[i] = sandBins[i] * (1.0 - m) + pressedSandFloor * m
+                    localFloor = floorSand * (1.0 - m) + pressedSandFloor * m
+                }
+            }
+            sandBins[i] = max(localFloor, min(maxCap, sandBins[i]))
         }
 
-        // 3. Eject real dry-sand grains straight off the visible sand pile surface on beats/energy.
+        // 3. Eject real dry-sand grains straight off the visible sand pile surface on beats/energy (not inside cursor pocket).
         if !audio.isSilent && sandGrains.count < maxSandAirborne {
             let spawnAttempts = 30
             for _ in 0..<spawnAttempts where sandGrains.count < maxSandAirborne {
@@ -435,7 +604,7 @@ final class WaterSimulation {
 
     // MARK: - Fluids (Ocean Wave & Golden Honey)
 
-    private func stepLiquid(audio: AudioSnapshot, settings: SettingsStore, config: VisualConfig, style: VisualStyle, pourT: Float?, dt clampedDT: Float, dtScale: Float) {
+    private func stepLiquid(audio: AudioSnapshot, settings: SettingsStore, config: VisualConfig, style: VisualStyle, pourT: Float?, pointer: PointerInteraction, dt clampedDT: Float, dtScale: Float) {
         let isHoney = (style == .honey)
         let smooth = Float(settings.smoothness)
         let freqW = Float(settings.freqWeight)
@@ -495,12 +664,75 @@ final class WaterSimulation {
                     + chop1 + chop2
             }
 
-            let rawTargetFront: Float
-            if combined <= ceilStart {
-                rawTargetFront = max(floorClamp, combined)
+            // Natural C-infinity curved thumb-press trough (~1.5 Dock icons span, zero flat plateau)
+            // + twin rounded liquid shoulders bulging seamlessly upward on both sides.
+            var pressMask: Float = 0
+            var shoulderLift: Float = 0
+            if pourT == nil && pointer.active && pointer.proximity > 0.02 {
+                let ad = abs(u - pointer.u)
+                let hw = max(0.028, pointer.halfWidthU)
+                let cg: Float = ad / (hw * 0.66)
+                if cg < 2.6 {
+                    pressMask = exp(-(cg * cg)) * pointer.proximity
+                }
+                let ridgeCenter = hw * 1.20
+                let rg: Float = (ad - ridgeCenter) / (hw * 0.48)
+                if abs(rg) < 2.3 {
+                    shoulderLift = exp(-(rg * rg)) * (isHoney ? 0.155 : 0.195) * pointer.proximity
+                    if !isHoney && abs(rg) < 0.85 {
+                        foam[i] = max(foam[i], 0.36 * (1.0 - abs(rg) / 0.85) * pointer.proximity)
+                    }
+                }
+            }
+
+            // Interactive physics overlays (track-change swell, bass transient shockwave).
+            var extraLift: Float = 0
+            var waveOverrideFloor: Float = 0
+            if pourT == nil {
+                if trackWavePos >= -0.15 {
+                    let td: Float = (u - trackWavePos) / (isHoney ? 0.105 : 0.095)
+                    let g: Float = exp(-(td * td))
+                    let swell: Float = g * (isHoney ? 0.30 : 0.42)
+                    extraLift += swell
+                    // Guarantee the page-turn roller rises cleanly above whatever music is playing.
+                    waveOverrideFloor = g * (isHoney ? 0.56 : 0.64)
+                    if !isHoney && abs(td) < 0.95 && pressMask < 0.25 {
+                        foam[i] = max(foam[i], 0.88 * (1.0 - abs(td) / 0.95))
+                    }
+                }
+                if !bassRipples.isEmpty {
+                    for r in bassRipples {
+                        let radius: Float = r.age * (isHoney ? 0.92 : 1.25)
+                        let dist: Float = abs(u - r.centerU) - radius
+                        if abs(dist) < 0.095 {
+                            let phase: Float = (dist / 0.095) * Float.pi
+                            let decay: Float = pow(max(0, 1.0 - r.age / 0.95), 0.65)
+                            let amp: Float = (isHoney ? 0.16 : 0.22) * decay * r.strength
+                            let wave: Float = cos(phase) * amp
+                            extraLift += wave
+                            if !isHoney && cos(phase) > 0.15 && pressMask < 0.25 {
+                                foam[i] = max(foam[i], min(0.85, 0.64 * decay * r.strength))
+                            }
+                        }
+                    }
+                }
+            }
+            let totalCombined = max(combined + extraLift + shoulderLift, waveOverrideFloor)
+
+            let unpressedTarget: Float
+            if totalCombined <= ceilStart {
+                unpressedTarget = max(floorClamp, totalCombined)
             } else {
-                let excess = combined - ceilStart
-                rawTargetFront = ceilStart + ceilSpan * tanh(excess / ceilSpan)
+                let excess = totalCombined - ceilStart
+                unpressedTarget = ceilStart + ceilSpan * tanh(excess / ceilSpan)
+            }
+            // Dip cleanly below resting floor; bottom bevel fade in DockWaterView prevents glowing double-line refraction.
+            let pressedLiquidFloor: Float = 0.082
+            let rawTargetFront: Float = pressMask > 0.001
+                ? (unpressedTarget * (1.0 - pressMask) + pressedLiquidFloor * pressMask)
+                : unpressedTarget
+            if pressMask > 0.05 {
+                foam[i] *= max(0, 1.0 - pressMask * 1.45)
             }
             var targetFront = rawTargetFront
             if let pt = pourT {
@@ -533,15 +765,22 @@ final class WaterSimulation {
                     }
                 }
             }
-            let pull: Float = isHoney ? (pourT != nil ? 0.28 : 0.165) : (pourT != nil ? 0.48 : (0.36 - smooth * 0.14))
+            let pullBase: Float = isHoney ? (pourT != nil ? 0.28 : 0.165) : (pourT != nil ? 0.48 : (0.36 - smooth * 0.14))
+            let pull: Float = pressMask > 0.15 ? max(pullBase, 0.58 * pressMask + pullBase * (1.0 - pressMask)) : pullBase
             let fForce = (targetFront - frontHeights[i]) * pull
-                + ((pourT != nil ? targetFront : baseLevel) - frontHeights[i]) * stiffness * 0.14
+                + ((pourT != nil ? targetFront : baseLevel) - frontHeights[i]) * stiffness * 0.14 * (1.0 - pressMask)
             frontVel[i] += fForce * dtScale
             frontVel[i] *= pow(1.0 - damping, dtScale)
+            if pressMask > 0.75 {
+                frontVel[i] *= (1.0 - 0.55 * pressMask)
+            }
 
             let backWave = sin(u * (isHoney ? 13.0 : 22.0) - shimmerPhase * (isHoney ? 1.55 : 4.0 * agSpeed))
                 * (isHoney ? (0.018 + 0.022 * localDrive) : (0.020 + 0.042 * localDrive))
-            var rawBack = baseLevel * 0.92 + (targetFront - baseLevel) * 0.68 + backWave
+            var rawBack = (baseLevel * 0.92 + (targetFront - baseLevel) * 0.68 + backWave)
+            if pressMask > 0.001 {
+                rawBack = rawBack * (1.0 - pressMask) + 0.078 * pressMask
+            }
             if let pt = pourT {
                 let floodProg = max(0, min(1.0, (pt - 0.12) / 0.69))
                 let rightFront: Float = 0.088 + pow(floodProg, 0.94) * 0.96
@@ -554,7 +793,7 @@ final class WaterSimulation {
             }
             let backTarget: Float
             if rawBack <= ceilStart {
-                backTarget = max(pourT != nil ? 0.002 : (floorClamp - 0.01), rawBack)
+                backTarget = max(pourT != nil ? 0.002 : (pressMask > 0.05 ? 0.078 : (floorClamp - 0.01)), rawBack)
             } else {
                 backTarget = ceilStart + ceilSpan * tanh((rawBack - ceilStart) / ceilSpan)
             }
@@ -588,19 +827,39 @@ final class WaterSimulation {
 
         let minLiquidFloor: Float = pourT != nil ? 0.002 : floorClamp
         let minBackFloor: Float = pourT != nil ? 0.002 : (floorClamp - 0.01)
+        let pressedLiquidFloor: Float = 0.082
+        let pressedBackFloor: Float = 0.078
         for i in 0..<columnCount {
+            var localMinFront = minLiquidFloor
+            var localMinBack = minBackFloor
+            // Re-enforce the deep bottom-hugging flat hold-down pocket after lateral spreading.
+            if pourT == nil && pointer.active && pointer.proximity > 0.02 {
+                let u = Float(i) / Float(columnCount - 1)
+                let ad = abs(u - pointer.u)
+                let hw = max(0.028, pointer.halfWidthU)
+                let cg: Float = ad / (hw * 0.66)
+                if cg < 2.6 {
+                    let m = exp(-(cg * cg)) * pointer.proximity
+                    frontHeights[i] = frontHeights[i] * (1.0 - m) + pressedLiquidFloor * m
+                    backHeights[i] = backHeights[i] * (1.0 - m) + pressedBackFloor * m
+                    frontVel[i] *= (1.0 - m)
+                    backVel[i] *= (1.0 - m)
+                    localMinFront = minLiquidFloor * (1.0 - m) + pressedLiquidFloor * m
+                    localMinBack = minBackFloor * (1.0 - m) + pressedBackFloor * m
+                }
+            }
             if frontHeights[i] >= maxCap {
                 frontHeights[i] = maxCap
                 if frontVel[i] > 0 { frontVel[i] = 0 }
-            } else if frontHeights[i] < minLiquidFloor {
-                frontHeights[i] = minLiquidFloor
+            } else if frontHeights[i] < localMinFront {
+                frontHeights[i] = localMinFront
                 if frontVel[i] < 0 { frontVel[i] = 0 }
             }
             if backHeights[i] >= maxCap {
                 backHeights[i] = maxCap
                 if backVel[i] > 0 { backVel[i] = 0 }
-            } else if backHeights[i] < minBackFloor {
-                backHeights[i] = minBackFloor
+            } else if backHeights[i] < localMinBack {
+                backHeights[i] = localMinBack
                 if backVel[i] < 0 { backVel[i] = 0 }
             }
         }
@@ -627,9 +886,9 @@ final class WaterSimulation {
             }
         }
 
+        let effectiveMaxParticles = max(0, min(360, partCfg.maxCount))
         let foamDecay = pow(max(0.7, min(0.995, Float(foamCfg.decayPerFrame))), dtScale)
         let foamAgBoost = Float(foamCfg.agitationBoost)
-        let effectiveMaxParticles = max(0, min(360, partCfg.maxCount))
         for i in 1..<(columnCount - 1) {
             let u = Float(i) / Float(columnCount - 1)
             let localAgitation = audio.agitationL * (1.0 - u) + audio.agitationR * u

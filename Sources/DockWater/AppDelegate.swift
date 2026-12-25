@@ -24,6 +24,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var displayedStyle: VisualStyle = settings.selectedStyle
     private var pendingPourStyle: VisualStyle?
     private var audioTapRequested = false
+    private var prevPointerU: Float?
+    private var smoothPointerSpeedU: Float = 0
+    private var lastTrackKey: String?
+    private var distributedObservers: [NSObjectProtocol] = []
 
     private static let audioConfirmedKey = "audioPermissionConfirmed"
     private static let launchAtLoginConfiguredKey = "hasConfiguredLaunchAtLogin"
@@ -31,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         registerDefaultLaunchAtLoginIfNeeded()
+        installTrackChangeObservers()
 
         audioEngine.onStatusChange = { [weak self] status in
             guard let self else { return }
@@ -142,6 +147,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         gateTimer?.invalidate()
         dockTracker.stop()
         audioEngine.stop()
+        let dc = DistributedNotificationCenter.default()
+        for token in distributedObservers {
+            dc.removeObserver(token)
+        }
+        distributedObservers.removeAll()
+    }
+
+    private func installTrackChangeObservers() {
+        let dc = DistributedNotificationCenter.default()
+        let names: [String] = [
+            "com.apple.Music.playerInfo",
+            "com.spotify.client.PlaybackStateChanged",
+            "com.netease.163music.playbackStateChanged",
+            "com.tencent.QQMusicMac.playerInfo"
+        ]
+        for rawName in names {
+            let token = dc.addObserver(forName: NSNotification.Name(rawName), object: nil, queue: .main) { [weak self] note in
+                guard let self, self.isUnlocked, self.settings.isEnabled else { return }
+                let info = note.userInfo ?? [:]
+                let state = (info["Player State"] as? String ?? info["state"] as? String ?? "").lowercased()
+                if !state.isEmpty && !state.contains("play") {
+                    return
+                }
+                let name = (info["Name"] as? String ?? info["name"] as? String ?? "")
+                let artist = (info["Artist"] as? String ?? info["artist"] as? String ?? "")
+                guard !name.isEmpty else { return }
+                let key = "\(rawName)|\(name)|\(artist)"
+                if let last = self.lastTrackKey, last != key {
+                    self.simulation.triggerTrackChangeSwell()
+                }
+                self.lastTrackKey = key
+            }
+            distributedObservers.append(token)
+        }
+    }
+
+    private func currentPointerInteraction(dt: Float) -> PointerInteraction {
+        let dockRect = windowController.window.frame
+        guard dockRect.width > 12, windowController.window.alphaValue > 0.05 else {
+            prevPointerU = nil
+            smoothPointerSpeedU *= 0.8
+            return PointerInteraction()
+        }
+        let mouse = NSEvent.mouseLocation
+        // Trigger strictly once the cursor is inside the Dock capsule itself.
+        guard dockRect.contains(mouse) else {
+            prevPointerU = nil
+            smoothPointerSpeedU *= 0.8
+            return PointerInteraction()
+        }
+        let u = Float(max(0, min(1, (mouse.x - dockRect.minX) / dockRect.width)))
+        var rawSpeed: Float = 0
+        if let prev = prevPointerU {
+            rawSpeed = max(-4.0, min(4.0, (u - prev) / max(0.005, dt)))
+        }
+        prevPointerU = u
+        smoothPointerSpeedU += (rawSpeed - smoothPointerSpeedU) * 0.35
+        // ~1.5 Dock icons wide regardless of total icon count (each icon pitch ~ 0.95 * dockHeight).
+        let halfWidthU = Float(min(0.16, max(0.030, (dockRect.height * 0.72) / dockRect.width)))
+        return PointerInteraction(active: true, u: u, speedU: smoothPointerSpeedU, proximity: 1.0, halfWidthU: halfWidthU)
     }
 
     private func showPermissionGate(autoProbeAudioIfAXGranted: Bool) {
@@ -343,7 +408,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        simulation.step(audio: snap, settings: settings, config: visualConfigLoader.current, style: displayedStyle, forceFadeOut: forceFadeOut, dt: dt)
+        let pointer = currentPointerInteraction(dt: dt)
+        simulation.step(audio: snap, settings: settings, config: visualConfigLoader.current, style: displayedStyle, forceFadeOut: forceFadeOut, pointer: pointer, dt: dt)
 
         windowController.updateFrame(
             frontHeights: simulation.frontHeights,
