@@ -72,13 +72,13 @@ final class WaterSimulation {
         let partCfg = config.particles
 
         let targetVis: Float = (!settings.autoFadeWhenSilent || !audio.isSilent) ? 1.0 : 0.0
-        let visRate: Float = targetVis > visibility ? (isHoney ? 0.075 : 0.14) : (isHoney ? 0.020 : 0.032)
+        let visRate: Float = targetVis > visibility ? (isHoney ? 0.11 : 0.14) : (isHoney ? 0.025 : 0.032)
         visibility += (targetVis - visibility) * min(1.0, visRate * dtScale)
 
-        // Ocean is brisk & lively; Honey is silky, moderately viscous, and still music-responsive.
-        let stiffness: Float = isHoney ? 0.046 : (Float(phys.stiffnessBase) - smooth * 0.042)
-        let damping: Float = isHoney ? 0.175 : (Float(phys.dampingBase) + smooth * 0.048)
-        let spread: Float = isHoney ? 0.22 : max(0.02, Float(phys.spreadBase) - smooth * 0.055)
+        // Ocean is crisp & splashing; Honey is bright, flowing, gently viscous, and bubbly.
+        let stiffness: Float = isHoney ? 0.082 : (Float(phys.stiffnessBase) - smooth * 0.042)
+        let damping: Float = isHoney ? 0.115 : (Float(phys.dampingBase) + smooth * 0.048)
+        let spread: Float = isHoney ? 0.17 : max(0.02, Float(phys.spreadBase) - smooth * 0.055)
 
         let baseLevel: Float = isHoney
             ? (audio.isSilent ? 0.07 : 0.14)
@@ -150,12 +150,12 @@ final class WaterSimulation {
 
             let combined: Float
             if isHoney {
-                // Silky golden-honey swells: rounded and smooth, yet responsive to beats & stereo swings.
-                let viscousRipple = audio.isSilent ? 0 : sin(u * 12.0 - shimmerPhase * 1.45) * 0.024 * max(localHold, localEnergy * 0.8)
+                // Smooth golden flowing honey: rounded crests, responsive rhythm, gentle sheen ripple.
+                let viscousRipple = audio.isSilent ? 0 : sin(u * 18.0 - shimmerPhase * 2.4) * 0.028 * max(localHold, localEnergy * 0.9)
                 combined = baseLevel
-                    + heldLevel * 1.15
-                    + stereoLift * 0.95
-                    + freqLift * 0.78
+                    + heldLevel * 1.05
+                    + stereoLift * 1.05
+                    + freqLift * 0.92
                     + viscousRipple
             } else {
                 combined = baseLevel
@@ -174,15 +174,15 @@ final class WaterSimulation {
                 let excess = combined - ceilStart
                 targetFront = ceilStart + ceilSpan * tanh(excess / ceilSpan)
             }
-            let pull: Float = isHoney ? 0.078 : (0.36 - smooth * 0.14)
+            let pull: Float = isHoney ? 0.155 : (0.36 - smooth * 0.14)
             let fForce = (targetFront - frontHeights[i]) * pull
                 + (baseLevel - frontHeights[i]) * stiffness * 0.14
             frontVel[i] += fForce * dtScale
             frontVel[i] *= pow(1.0 - damping, dtScale)
 
             // Deeper counter-moving back swell for layered depth.
-            let backWave = sin(u * (isHoney ? 9.5 : 26.0) + shimmerPhase * (isHoney ? 0.95 : 4.6 * agSpeed))
-                * (isHoney ? (0.022 + 0.018 * localHold) : (0.036 + 0.048 * localAgitation))
+            let backWave = sin(u * (isHoney ? 13.0 : 26.0) + shimmerPhase * (isHoney ? 1.55 : 4.6 * agSpeed))
+                * (isHoney ? (0.026 + 0.024 * localHold) : (0.036 + 0.048 * localAgitation))
             let rawBack = baseLevel * 0.90 + (targetFront - baseLevel) * 0.68 + backWave
             let backTarget: Float
             if rawBack <= ceilStart {
@@ -190,9 +190,9 @@ final class WaterSimulation {
             } else {
                 backTarget = ceilStart + ceilSpan * tanh((rawBack - ceilStart) / ceilSpan)
             }
-            let bForce = (backTarget - backHeights[i]) * (isHoney ? 0.048 : 0.14)
+            let bForce = (backTarget - backHeights[i]) * (isHoney ? 0.085 : 0.14)
             backVel[i] += bForce * dtScale
-            backVel[i] *= pow(1.0 - (isHoney ? 0.15 : 0.072), dtScale)
+            backVel[i] *= pow(1.0 - (isHoney ? 0.11 : 0.072), dtScale)
         }
 
         for i in 0..<columnCount {
@@ -200,7 +200,7 @@ final class WaterSimulation {
             backHeights[i] += backVel[i] * dtScale
         }
 
-        let passes = isHoney ? 4 : max(0, min(6, phys.lateralSmoothingPasses))
+        let passes = isHoney ? 2 : max(0, min(6, phys.lateralSmoothingPasses))
         for _ in 0..<passes {
             for i in 0..<columnCount {
                 if i > 0 {
@@ -218,17 +218,7 @@ final class WaterSimulation {
             }
         }
 
-                // Single gentle Gaussian pass inside Honey keeps contours silky without flattening rhythm.
-                if isHoney {
-                    for i in 1..<(columnCount - 1) {
-                        leftDelta[i] = 0.25 * frontHeights[i - 1] + 0.50 * frontHeights[i] + 0.25 * frontHeights[i + 1]
-                    }
-                    for i in 1..<(columnCount - 1) {
-                        frontHeights[i] = leftDelta[i]
-                    }
-                }
-
-                // Physical lid: strictly [0.04, maxCap] so water & crest never crowd the Liquid Glass top rim.
+        // Physical lid: strictly [0.04, maxCap] so water & crest never crowd the Liquid Glass top rim.
         for i in 0..<columnCount {
             if frontHeights[i] >= maxCap {
                 frontHeights[i] = maxCap
@@ -266,22 +256,6 @@ final class WaterSimulation {
                 // Honey stores glossy rim sheen proportional to swell height & gentle motion.
                 let sheenTarget = audio.isSilent ? 0 : min(1.0, (h * 0.7 + abs(nextH - prevH) * 6.0) * 0.85)
                 foam[i] += (sheenTarget - foam[i]) * 0.15
-
-                // Smoothly rising suspended golden air bubbles inside honey (no sea spray).
-                if !audio.isSilent && particles.count < 42 && h > 0.20 && nextRandom() < 0.015 * (0.4 + localAgitation) {
-                    let life: Float = 2.0 + nextRandom() * 1.8
-                    let p = WaterParticle(
-                        x: u + (nextRandom() - 0.5) * 0.02,
-                        y: max(0.06, nextRandom() * (h - 0.08)),
-                        vx: (nextRandom() - 0.5) * 0.006,
-                        vy: 0.014 + nextRandom() * 0.024,
-                        radius: 1.1 + nextRandom() * 2.2,
-                        life: life,
-                        maxLife: life,
-                        isBubble: true
-                    )
-                    particles.append(p)
-                }
             } else {
                 let generated = audio.isSilent ? 0 : (
                     sharpness * Float(foamCfg.sharpnessWeight) +
@@ -326,6 +300,33 @@ final class WaterSimulation {
         foam[0] = foam[1] * 0.6
         foam[columnCount - 1] = foam[columnCount - 2] * 0.6
 
+        // Spawn honey bubbles from the bottom/core of actively moving swells, evenly across the whole Dock.
+        if isHoney && !audio.isSilent && particles.count < 62 {
+            for _ in 0..<3 where particles.count < 62 {
+                let col = 2 + Int(nextRandom() * Float(columnCount - 4))
+                let h = frontHeights[col]
+                let motion = abs(frontVel[col]) * 18.0 + abs(frontHeights[col + 1] - frontHeights[col - 1]) * 5.0
+                guard h > 0.14 && motion > 0.04 else { continue }
+                let u = Float(col) / Float(columnCount - 1)
+                if nextRandom() < min(0.55, 0.18 + motion * 0.35) {
+                    let life: Float = 2.0 + nextRandom() * 2.4
+                    let isHero = nextRandom() > 0.55
+                    let p = WaterParticle(
+                        x: u + (nextRandom() - 0.5) * 0.018,
+                        // Born near the deep lower body of moving swells so they visibly travel with the honey.
+                        y: 0.05 + nextRandom() * max(0.08, min(0.38, h * 0.52)),
+                        vx: (nextRandom() - 0.5) * 0.010,
+                        vy: 0.022 + nextRandom() * 0.038,
+                        radius: isHero ? (2.3 + nextRandom() * 1.0) : (1.5 + nextRandom() * 0.8),
+                        life: life,
+                        maxLife: life,
+                        isBubble: true
+                    )
+                    particles.append(p)
+                }
+            }
+        }
+
         // Step active spray droplets and submerged bubbles (strictly clamped inside [0.02, 0.99]).
         var idx = particles.count - 1
         while idx >= 0 {
@@ -338,14 +339,29 @@ final class WaterSimulation {
             }
 
             if p.isBubble {
-                p.vx *= pow(0.94, dtScale)
-                p.x += p.vx * clampedDT
-                p.y += p.vy * clampedDT
-                let col = max(0, min(columnCount - 1, Int(p.x * Float(columnCount - 1))))
-                let maxY = frontHeights[col] - 0.02
-                if p.y > maxY {
-                    p.y = maxY
-                    p.life *= 0.85
+                let col = max(1, min(columnCount - 2, Int(p.x * Float(columnCount - 1))))
+                let localH = frontHeights[col]
+                if isHoney {
+                    // Advect bubbles WITH the flowing honey: vertical surge + horizontal slope drift.
+                    let localSlope = frontHeights[col + 1] - frontHeights[col - 1]
+                    p.vx = p.vx * pow(0.92, dtScale) - localSlope * 0.35 * clampedDT
+                    p.x += p.vx * clampedDT
+                    p.y += p.vy * clampedDT + frontVel[col] * clampedDT * 2.8
+                    // Pop softly right at the honey meniscus surface.
+                    if p.y >= localH - 0.025 {
+                        p.y = localH - 0.025
+                        p.life = min(p.life, 0.16)
+                        foam[col] = min(1.0, foam[col] + 0.06)
+                    }
+                } else {
+                    p.vx *= pow(0.94, dtScale)
+                    p.x += p.vx * clampedDT
+                    p.y += p.vy * clampedDT
+                    let maxY = localH - 0.02
+                    if p.y > maxY {
+                        p.y = maxY
+                        p.life *= 0.85
+                    }
                 }
             } else {
                 // Sea spray arcs gently under gravity inside the glass Dock height.
