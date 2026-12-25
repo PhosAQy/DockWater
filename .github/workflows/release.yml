@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0)"
+        description: "Release tag (e.g. v0.1.3)"
         required: true
         type: string
 
@@ -28,11 +28,29 @@ jobs:
         run: |
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
           VERSION="${TAG#v}"
-          BUILD="${{ github.run_number }}"
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
-          echo "build=${BUILD}" >> "${GITHUB_OUTPUT}"
-          echo "Releasing ${TAG} (version=${VERSION}, build=${BUILD})"
+          echo "Releasing ${TAG} (version=${VERSION})"
+
+      - name: Import code-signing certificate (if configured)
+        env:
+          CODESIGN_P12_BASE64: ${{ secrets.CODESIGN_P12_BASE64 }}
+          CODESIGN_P12_PASSWORD: ${{ secrets.CODESIGN_P12_PASSWORD }}
+        run: |
+          if [[ -z "${CODESIGN_P12_BASE64}" ]]; then
+            echo "No CODESIGN_P12_BASE64 configured; falling back to ad-hoc signing."
+            exit 0
+          fi
+          KEYCHAIN_PATH="${RUNNER_TEMP}/build.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -base64 24 | tr -d '\n')"
+          printf '%s' "${CODESIGN_P12_BASE64}" | base64 --decode > "${RUNNER_TEMP}/signing.p12"
+          security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+          security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security import "${RUNNER_TEMP}/signing.p12" -P "${CODESIGN_P12_PASSWORD}" -A -t cert -f pkcs12 -k "${KEYCHAIN_PATH}"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security list-keychains -d user -s "${KEYCHAIN_PATH}" $(security list-keychains -d user | tr -d '"')
+          rm -f "${RUNNER_TEMP}/signing.p12"
 
       - name: Check Xcode / Swift version
         run: |
@@ -42,11 +60,17 @@ jobs:
       - name: Build DockWater.app
         env:
           APP_VERSION: ${{ steps.ver.outputs.version }}
-          APP_BUILD: ${{ steps.ver.outputs.build }}
           CODESIGN_IDENTITY: ${{ secrets.CODESIGN_IDENTITY || '-' }}
         run: |
           chmod +x scripts/build-app.sh scripts/make-dmg.sh
           ./scripts/build-app.sh
+
+      - name: Clean up temporary keychain
+        if: always()
+        run: |
+          if [[ -f "${RUNNER_TEMP}/build.keychain-db" ]]; then
+            security delete-keychain "${RUNNER_TEMP}/build.keychain-db" || true
+          fi
 
       - name: Package DMG and ZIP
         run: ./scripts/make-dmg.sh
@@ -70,7 +94,6 @@ jobs:
           mkdir -p /tmp/appcast-stage
           cp "dist/DockWater-${VERSION}-arm64.dmg" /tmp/appcast-stage/
 
-          # Write EdDSA key to temporary file and ensure removal
           printf '%s' "${SPARKLE_PRIVATE_KEY}" > /tmp/sparkle_ed_key
           chmod 600 /tmp/sparkle_ed_key
           trap 'rm -f /tmp/sparkle_ed_key' EXIT

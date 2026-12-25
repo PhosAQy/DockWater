@@ -11,7 +11,17 @@ CONTENTS="${APP_BUNDLE}/Contents"
 MACOS="${CONTENTS}/MacOS"
 FRAMEWORKS="${CONTENTS}/Frameworks"
 RESOURCES="${CONTENTS}/Resources"
-SIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+
+# Prefer explicit CODESIGN_IDENTITY, then local persistent "DockWater Signing" cert, else ad-hoc.
+if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
+  SIGN_IDENTITY="${CODESIGN_IDENTITY}"
+elif security find-identity -p codesigning "$HOME/Library/Keychains/login.keychain-db" 2>/dev/null | grep -q "001FFB9CC997CDD16E5CDFA7BF03747A9865B060"; then
+  SIGN_IDENTITY="001FFB9CC997CDD16E5CDFA7BF03747A9865B060"
+elif security find-identity -p codesigning "$HOME/Library/Keychains/login.keychain-db" 2>/dev/null | grep -q '"DockWater Signing"'; then
+  SIGN_IDENTITY="DockWater Signing"
+else
+  SIGN_IDENTITY="-"
+fi
 
 echo "==> Building ${APP_NAME} (${ARCH}, release)..."
 swift build -c release --arch "${ARCH}"
@@ -69,9 +79,10 @@ if ! otool -l "${MACOS}/${APP_NAME}" | grep -q "@executable_path/../Frameworks";
   install_name_tool -add_rpath "@executable_path/../Frameworks" "${MACOS}/${APP_NAME}"
 fi
 
-# Sign Sparkle nested components inside-out
+# Sign Sparkle nested components inside-out.
+# Enable hardened runtime + timestamp only for Apple-issued Developer ID identities.
 SIGN_ARGS=(--force --sign "${SIGN_IDENTITY}")
-if [[ "${SIGN_IDENTITY}" != "-" ]]; then
+if [[ "${SIGN_IDENTITY}" == Developer\ ID\ Application:* ]]; then
   SIGN_ARGS+=(--options runtime --timestamp)
 fi
 
@@ -81,8 +92,7 @@ if [[ -d "${SP_VER}/XPCServices/Installer.xpc" ]]; then
   codesign "${SIGN_ARGS[@]}" "${SP_VER}/XPCServices/Installer.xpc"
 fi
 if [[ -d "${SP_VER}/XPCServices/Downloader.xpc" ]]; then
-  codesign "${SIGN_ARGS[@]}" --preserve-metadata=entitlements "${SP_VER}/XPCServices/Downloader.xpc" 2>/dev/null \
-    || codesign "${SIGN_ARGS[@]}" "${SP_VER}/XPCServices/Downloader.xpc"
+  codesign "${SIGN_ARGS[@]}" "${SP_VER}/XPCServices/Downloader.xpc"
 fi
 if [[ -f "${SP_VER}/Autoupdate" ]]; then
   codesign "${SIGN_ARGS[@]}" "${SP_VER}/Autoupdate"
@@ -94,4 +104,5 @@ codesign "${SIGN_ARGS[@]}" "${FRAMEWORKS}/Sparkle.framework"
 codesign "${SIGN_ARGS[@]}" "${APP_BUNDLE}"
 
 codesign --verify --deep --strict "${APP_BUNDLE}"
+codesign -dr - "${APP_BUNDLE}" 2>&1 || true
 echo "==> Done: ${PWD}/${APP_BUNDLE}"

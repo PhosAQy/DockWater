@@ -41,7 +41,7 @@ swift scripts/generate-icon.swift Resources/AppIcon.icns
 ## 发版流程
 在 GitHub 仓库 Secrets 中配置：
 - `SPARKLE_PRIVATE_KEY`（必需）：EdDSA 私钥（公钥已写入 `Resources/Info.plist` 的 `SUPublicEDKey`）。
-- `CODESIGN_IDENTITY`（可选）：如果未来配置了 Apple Developer ID 证书，可接入正式签名。
+- `CODESIGN_P12_BASE64` / `CODESIGN_P12_PASSWORD` / `CODESIGN_IDENTITY`（已配置固定 `DockWater Signing` 证书）：确保所有版本的 `designated requirement` 永久一致，不再因 ad-hoc `cdhash` 变化反复丢权限。如未来升级为付费 Apple Developer ID 证书并配置公证，只需替换这组 Secret 即可（`scripts/build-app.sh` 会自动启用 `--options runtime --timestamp`）。
 
 推送版本标签即可触发 GitHub Actions 自动构建、打包 DMG/ZIP、签名 `appcast.xml` 并发布 Release：
 
