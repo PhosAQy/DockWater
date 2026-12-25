@@ -1,0 +1,22 @@
+# Build outputs
+.build/
+.swiftpm/
+build/
+dist/
+*.app/
+*.dmg
+*.zip
+appcast.xml
+
+# Local runtime / IDE
+.DS_Store
+*.swp
+*.xcuserdata/
+xcuserdata/
+DerivedData/
+
+# Secrets / private keys (NEVER commit)
+*.key
+*.pem
+*.p12
+sparkle_private_key*

@@ -1,0 +1,99 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-15
+    env:
+      SPARKLE_VERSION: "2.11.1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          BUILD="${{ github.run_number }}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "build=${BUILD}" >> "${GITHUB_OUTPUT}"
+          echo "Releasing ${TAG} (version=${VERSION}, build=${BUILD})"
+
+      - name: Check Xcode / Swift version
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Build DockWater.app
+        env:
+          APP_VERSION: ${{ steps.ver.outputs.version }}
+          APP_BUILD: ${{ steps.ver.outputs.build }}
+          CODESIGN_IDENTITY: ${{ secrets.CODESIGN_IDENTITY || '-' }}
+        run: |
+          chmod +x scripts/build-app.sh scripts/make-dmg.sh
+          ./scripts/build-app.sh
+
+      - name: Package DMG and ZIP
+        run: ./scripts/make-dmg.sh
+
+      - name: Download Sparkle release tools
+        run: |
+          curl -fsSL "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz" -o /tmp/sparkle.tar.xz
+          mkdir -p /tmp/sparkle-tools
+          tar -xf /tmp/sparkle.tar.xz -C /tmp/sparkle-tools
+
+      - name: Generate signed Sparkle appcast.xml
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          if [[ -z "${SPARKLE_PRIVATE_KEY}" ]]; then
+            echo "ERROR: SPARKLE_PRIVATE_KEY secret is not configured." >&2
+            exit 1
+          fi
+          mkdir -p /tmp/appcast-stage
+          cp "dist/DockWater-${VERSION}-arm64.dmg" /tmp/appcast-stage/
+
+          # Write EdDSA key to temporary file and ensure removal
+          printf '%s' "${SPARKLE_PRIVATE_KEY}" > /tmp/sparkle_ed_key
+          chmod 600 /tmp/sparkle_ed_key
+          trap 'rm -f /tmp/sparkle_ed_key' EXIT
+
+          /tmp/sparkle-tools/bin/generate_appcast \
+            --ed-key-file /tmp/sparkle_ed_key \
+            --download-url-prefix "https://github.com/${{ github.repository }}/releases/download/${TAG}/" \
+            -o /tmp/appcast-stage/appcast.xml \
+            /tmp/appcast-stage
+
+          cp /tmp/appcast-stage/appcast.xml dist/appcast.xml
+          cat dist/appcast.xml
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          gh release create "${TAG}" \
+            "dist/DockWater-${VERSION}-arm64.dmg" \
+            "dist/DockWater-${VERSION}-arm64.zip" \
+            "dist/appcast.xml" \
+            --title "DockWater ${TAG}" \
+            --generate-notes \
+            --latest

@@ -1,0 +1,304 @@
+import Foundation
+
+struct WaterParticle {
+    var x: Float      // normalized 0...1 along Dock width
+    var y: Float      // normalized 0...1 from bottom to top
+    var vx: Float     // normalized units per second
+    var vy: Float
+    var radius: Float // points
+    var life: Float   // 0...1 remaining
+    var maxLife: Float
+    var isBubble: Bool
+}
+
+final class WaterSimulation {
+    let columnCount = 200
+    private(set) var frontHeights: [Float]
+    private(set) var backHeights: [Float]
+    private(set) var foam: [Float]
+    private(set) var particles: [WaterParticle] = []
+
+    private var frontVel: [Float]
+    private var backVel: [Float]
+    private var leftDelta: [Float]
+    private var rightDelta: [Float]
+    private var shimmerPhase: Float = 0
+    private var rngState: UInt64 = 0x9E3779B97F4A7C15
+    private let maxParticles = 160
+
+    /// Visual presence (0 = faded completely out when silent, 1 = active).
+    private(set) var visibility: Float = 0
+
+    init() {
+        frontHeights = [Float](repeating: 0.20, count: columnCount)
+        backHeights = [Float](repeating: 0.17, count: columnCount)
+        foam = [Float](repeating: 0, count: columnCount)
+        frontVel = [Float](repeating: 0, count: columnCount)
+        backVel = [Float](repeating: 0, count: columnCount)
+        leftDelta = [Float](repeating: 0, count: columnCount)
+        rightDelta = [Float](repeating: 0, count: columnCount)
+        particles.reserveCapacity(maxParticles)
+    }
+
+    private func nextRandom() -> Float {
+        // Fast deterministic xorshift64* (zero allocation).
+        var x = rngState
+        x ^= x >> 12
+        x ^= x << 25
+        x ^= x >> 27
+        rngState = x
+        let v = x &* 0x2545F4914F6CDD1D
+        return Float((v >> 40) & 0xFFFFFF) / Float(0x1000000)
+    }
+
+    func step(audio: AudioSnapshot, settings: SettingsStore, config: VisualConfig, dt: Float) {
+        let clampedDT = min(0.033, max(0.001, dt))
+        let dtScale = clampedDT * 60.0
+        shimmerPhase += clampedDT
+
+        let smooth = Float(settings.smoothness)
+        let stereoW = Float(settings.stereoWeight)
+        let freqW = Float(settings.freqWeight)
+        let phys = config.physics
+        let foamCfg = config.foam
+        let partCfg = config.particles
+
+        let targetVis: Float = (!settings.autoFadeWhenSilent || !audio.isSilent) ? 1.0 : 0.0
+        let visRate: Float = targetVis > visibility ? 0.12 : 0.03
+        visibility += (targetVis - visibility) * min(1.0, visRate * dtScale)
+
+        // Snappier spring & lighter lateral smoothing driven by visuals.json.
+        let stiffness: Float = Float(phys.stiffnessBase) - smooth * 0.042
+        let damping: Float = Float(phys.dampingBase) + smooth * 0.048
+        let spread: Float = max(0.02, Float(phys.spreadBase) - smooth * 0.055)
+
+        let baseLevel: Float = audio.isSilent ? Float(phys.baseLevelSilent) : Float(phys.baseLevelActive)
+        let maxCap: Float = max(0.35, min(1.0, Float(phys.maxHeight)))
+        let ceilStart: Float = max(0.20, min(maxCap - 0.08, Float(phys.softCeilingStart)))
+        let ceilSpan: Float = max(0.05, maxCap - ceilStart)
+        let peakExp: Float = max(0.5, Float(phys.peakExponent))
+        let bandCount = min(audio.bandsL.count, audio.bandsR.count)
+
+        // Smooth stereo tilt balance (-1 = strongly left, +1 = strongly right)
+        let energySum = audio.energyL + audio.energyR
+        let stereoTilt: Float = energySum > 0.01 ? (audio.energyR - audio.energyL) / max(energySum, 0.08) : 0
+        let stereoPower: Float = min(1.0, energySum * 0.58)
+
+        for i in 0..<columnCount {
+            let u = Float(i) / Float(columnCount - 1)
+
+            // 1. Stereo L/R tilt & slosh weight
+            let sideBias = (u * 2.0 - 1.0) // -1 left ... 0 center ... +1 right
+            let stereoCurve = (1.0 + stereoTilt * sideBias * 1.25) * 0.5
+            let stereoLift = (audio.energyL * (1.0 - u) + audio.energyR * u) * 0.44
+                + max(0, stereoCurve) * stereoPower * 0.18
+
+            // 2. Center = low frequency, Left = L channel mid/highs, Right = R channel mid/highs.
+            // Smoothly blend L & R bass right at the exact center (|u-0.5| < 0.08) to avoid a seam.
+            var freqLift: Float = 0
+            if bandCount > 1 {
+                let d = abs(sideBias) // 0 at center (low freq) -> 1 at both outer edges (high freq)
+                let pos = d * Float(bandCount - 1)
+                let idx0 = max(0, min(bandCount - 1, Int(pos)))
+                let idx1 = max(0, min(bandCount - 1, idx0 + 1))
+                let frac = pos - Float(idx0)
+                let prevIdx = max(0, idx0 - 1)
+                let nextIdx = min(bandCount - 1, idx1 + 1)
+
+                func sample(_ bands: [Float]) -> Float {
+                    let c = bands[idx0] * (1 - frac) + bands[idx1] * frac
+                    return bands[prevIdx] * 0.14 + c * 0.72 + bands[nextIdx] * 0.14
+                }
+
+                let valL = sample(audio.bandsL)
+                let valR = sample(audio.bandsR)
+                let centerBlend = min(1.0, d / 0.16) // 0 at exact center -> 1 past 8% from center
+                let sideWeight = sideBias < 0 ? (0.5 - 0.5 * centerBlend) : (0.5 + 0.5 * centerBlend)
+                let sharpBand = valL * (1.0 - sideWeight) + valR * sideWeight
+                freqLift = pow(max(0, sharpBand), peakExp) * Float(phys.freqGain)
+            }
+
+            // Fine capillary surface chop (tight wavelength, ocean texture)
+            let chop1 = audio.isSilent ? 0 : pow(max(0, 0.5 + 0.5 * sin(u * Float(phys.chopFreq1) - shimmerPhase * 5.2)), 2.2) * Float(phys.chopAmplitude1) * audio.peak
+            let chop2 = audio.isSilent ? 0 : sin(u * Float(phys.chopFreq2) + shimmerPhase * 7.8) * Float(phys.chopAmplitude2) * audio.peak
+
+            let combined = baseLevel
+                + stereoLift * stereoW * Float(phys.stereoGain)
+                + freqLift * freqW
+                + chop1 + chop2
+
+            // Smooth soft-ceiling so loud peaks fill right up to 1.0 without overflowing.
+            let targetFront: Float
+            if combined <= ceilStart {
+                targetFront = max(0.05, combined)
+            } else {
+                let excess = combined - ceilStart
+                targetFront = ceilStart + ceilSpan * tanh(excess / ceilSpan)
+            }
+            let fForce = (targetFront - frontHeights[i]) * (0.20 - smooth * 0.085)
+                + (baseLevel - frontHeights[i]) * stiffness * 0.16
+            frontVel[i] += fForce * dtScale
+            frontVel[i] *= pow(1.0 - damping, dtScale)
+
+            // Deeper counter-moving back swell for layered sea depth.
+            let backWave = sin(u * 20.0 + shimmerPhase * 2.4) * 0.032 * audio.peak
+            let rawBack = baseLevel * 0.92 + (targetFront - baseLevel) * 0.68 + backWave
+            let backTarget: Float
+            if rawBack <= ceilStart {
+                backTarget = max(0.04, rawBack)
+            } else {
+                backTarget = ceilStart + ceilSpan * tanh((rawBack - ceilStart) / ceilSpan)
+            }
+            let bForce = (backTarget - backHeights[i]) * 0.085
+            backVel[i] += bForce * dtScale
+            backVel[i] *= pow(1.0 - 0.085, dtScale)
+        }
+
+        for i in 0..<columnCount {
+            frontHeights[i] += frontVel[i] * dtScale
+            backHeights[i] += backVel[i] * dtScale
+        }
+
+        let passes = max(0, min(6, phys.lateralSmoothingPasses))
+        for _ in 0..<passes {
+            for i in 0..<columnCount {
+                if i > 0 {
+                    leftDelta[i] = spread * (frontHeights[i] - frontHeights[i - 1])
+                    frontVel[i - 1] += leftDelta[i] * 0.24
+                }
+                if i < columnCount - 1 {
+                    rightDelta[i] = spread * (frontHeights[i] - frontHeights[i + 1])
+                    frontVel[i + 1] += rightDelta[i] * 0.24
+                }
+            }
+            for i in 0..<columnCount {
+                if i > 0 { frontHeights[i - 1] += leftDelta[i] * 0.16 }
+                if i < columnCount - 1 { frontHeights[i + 1] += rightDelta[i] * 0.16 }
+            }
+        }
+
+        // Physical lid: strictly [0.04, maxCap] so water & crest never crowd the Liquid Glass top rim.
+        for i in 0..<columnCount {
+            if frontHeights[i] >= maxCap {
+                frontHeights[i] = maxCap
+                if frontVel[i] > 0 { frontVel[i] = 0 }
+            } else if frontHeights[i] < 0.04 {
+                frontHeights[i] = 0.04
+                if frontVel[i] < 0 { frontVel[i] = 0 }
+            }
+
+            if backHeights[i] >= maxCap {
+                backHeights[i] = maxCap
+                if backVel[i] > 0 { backVel[i] = 0 }
+            } else if backHeights[i] < 0.04 {
+                backHeights[i] = 0.04
+                if backVel[i] < 0 { backVel[i] = 0 }
+            }
+        }
+
+        // Generate crest foam from local sharpness (curvature) + upward surge velocity,
+        // and spawn fine arcing spray droplets & submerged froth bubbles at steep breaking peaks.
+        let foamDecay = pow(max(0.7, min(0.995, Float(foamCfg.decayPerFrame))), dtScale)
+        let effectiveMaxParticles = max(0, min(320, partCfg.maxCount))
+        for i in 1..<(columnCount - 1) {
+            let h = frontHeights[i]
+            let prevH = frontHeights[i - 1]
+            let nextH = frontHeights[i + 1]
+            let sharpness = max(0, h - 0.5 * (prevH + nextH))
+            let slope = abs(nextH - prevH)
+            let rise = max(0, frontVel[i])
+
+            let generated = audio.isSilent ? 0 : (
+                sharpness * Float(foamCfg.sharpnessWeight) +
+                slope * Float(foamCfg.slopeWeight) +
+                rise * Float(foamCfg.riseWeight)
+            )
+            let heightBoost: Float = h > 0.30 ? min(1.0, (h - 0.22) * 1.45) : 0.35
+            let targetFoam = min(1.0, generated * heightBoost)
+
+            if targetFoam > foam[i] {
+                foam[i] += (targetFoam - foam[i]) * 0.48
+            } else {
+                foam[i] *= foamDecay
+            }
+
+            if !audio.isSilent && particles.count < effectiveMaxParticles {
+                let breakStrength = sharpness * Float(foamCfg.sharpnessWeight) + rise * Float(foamCfg.riseWeight)
+                if breakStrength > Float(partCfg.breakThreshold) && h > 0.24 && h < (maxCap - 0.03) && nextRandom() < min(Float(partCfg.spawnProbability), breakStrength * 0.24) {
+                    let u = Float(i) / Float(columnCount - 1)
+                    let isBubble = nextRandom() < Float(partCfg.bubbleRatio)
+                    let sideSlope = nextH - prevH
+                    let life: Float = isBubble ? (0.45 + nextRandom() * 0.65) : (0.28 + nextRandom() * 0.46)
+                    let sMin = Float(partCfg.sprayRadiusMin)
+                    let sSpan = max(0.1, Float(partCfg.sprayRadiusMax) - sMin)
+                    let bMin = Float(partCfg.bubbleRadiusMin)
+                    let bSpan = max(0.1, Float(partCfg.bubbleRadiusMax) - bMin)
+                    let p = WaterParticle(
+                        x: u + (nextRandom() - 0.5) * 0.008,
+                        y: isBubble ? max(0.06, h - 0.05 - nextRandom() * 0.16) : min(maxCap - 0.01, h + 0.01),
+                        vx: (-sideSlope * 0.58) + (nextRandom() - 0.5) * 0.048,
+                        vy: isBubble ? (0.04 + nextRandom() * 0.12) : (0.30 + nextRandom() * 0.58 * min(1.4, breakStrength)),
+                        radius: isBubble ? (bMin + nextRandom() * bSpan) : (sMin + nextRandom() * sSpan),
+                        life: life,
+                        maxLife: life,
+                        isBubble: isBubble
+                    )
+                    particles.append(p)
+                }
+            }
+        }
+        foam[0] = foam[1] * 0.6
+        foam[columnCount - 1] = foam[columnCount - 2] * 0.6
+
+        // Step active spray droplets and submerged bubbles (strictly clamped inside [0.02, 0.99]).
+        var idx = particles.count - 1
+        while idx >= 0 {
+            var p = particles[idx]
+            p.life -= clampedDT
+            if p.life <= 0 {
+                particles.remove(at: idx)
+                idx -= 1
+                continue
+            }
+
+            if p.isBubble {
+                p.vx *= pow(0.94, dtScale)
+                p.x += p.vx * clampedDT
+                p.y += p.vy * clampedDT
+                let col = max(0, min(columnCount - 1, Int(p.x * Float(columnCount - 1))))
+                let maxY = frontHeights[col] - 0.02
+                if p.y > maxY {
+                    p.y = maxY
+                    p.life *= 0.85
+                }
+            } else {
+                // Sea spray arcs gently under gravity inside the glass Dock height.
+                p.vy -= Float(partCfg.sprayGravity) * clampedDT
+                p.vx *= pow(0.97, dtScale)
+                p.x += p.vx * clampedDT
+                p.y += p.vy * clampedDT
+
+                let sprayCeiling = min(0.985, maxCap + 0.09)
+                if p.y >= sprayCeiling {
+                    p.y = sprayCeiling
+                    if p.vy > 0 { p.vy = -p.vy * 0.15 }
+                }
+                let col = max(0, min(columnCount - 1, Int(p.x * Float(columnCount - 1))))
+                if p.y < frontHeights[col] - 0.01 && p.vy < 0 {
+                    // Splash back into the wave
+                    foam[col] = min(1.0, foam[col] + 0.18)
+                    particles.remove(at: idx)
+                    idx -= 1
+                    continue
+                }
+            }
+
+            if p.x < 0.005 || p.x > 0.995 || p.y < 0.02 {
+                particles.remove(at: idx)
+            } else {
+                particles[idx] = p
+            }
+            idx -= 1
+        }
+    }
+}
