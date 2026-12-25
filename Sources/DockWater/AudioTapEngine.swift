@@ -339,8 +339,8 @@ final class AudioTapEngine {
     private func rebuildBandRanges(sampleRate: Double) {
         let half = Self.fftSize / 2
         let nyquist = Float(sampleRate * 0.5)
-        let fMin: Float = 50.0
-        let fMax: Float = min(9500.0, nyquist * 0.85)
+        let fMin: Float = 40.0
+        let fMax: Float = min(12000.0, nyquist * 0.85)
         var ranges: [(Int, Int, Float)] = []
         ranges.reserveCapacity(Self.bandCount)
 
@@ -407,8 +407,8 @@ final class AudioTapEngine {
             } else if !isSilent {
                 bandPeaks[i] = max(0.08, prevBandPeak + (raw - prevBandPeak) * 0.004)
             }
-            let denom = max(0.10, normDiv * 2.2 * 0.52 + bandPeaks[i] * 0.48)
-            let compressed = min(1.0, log1p(raw * 3.6 / denom) / log1p(4.4))
+            let denom = max(0.10, normDiv * 2.1 * 0.70 + bandPeaks[i] * 0.30)
+            let compressed = min(1.0, log1p(raw * 2.1 / denom) / log1p(2.8))
             let bandTarget = isSilent ? 0 : compressed
 
             // Spectral flux detects rapid fast beats even when average level stays elevated.

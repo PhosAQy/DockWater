@@ -41,7 +41,7 @@ struct ControlPopoverView: View {
 
             Divider()
 
-            // Style selector (distinct selectable swatch cards)
+            // Style selector (1x3 compact swatch row)
             VStack(alignment: .leading, spacing: 7) {
                 Text("样式")
                     .font(.system(size: 11, weight: .medium))
@@ -50,9 +50,13 @@ struct ControlPopoverView: View {
                 HStack(spacing: 8) {
                     ForEach(VisualStyle.allCases) { style in
                         let isSelected = (settings.selectedStyle == style)
-                        let tint: Color = (style == .ocean)
-                            ? Color(red: 0.28, green: 0.56, blue: 0.68)
-                            : Color(red: 0.85, green: 0.56, blue: 0.14)
+                        let tint: Color = {
+                            switch style {
+                            case .ocean: return Color(red: 0.28, green: 0.56, blue: 0.68)
+                            case .honey: return Color(red: 0.90, green: 0.66, blue: 0.12)
+                            case .dune: return Color(red: 0.74, green: 0.58, blue: 0.40)
+                            }
+                        }()
                         Button {
                             settings.selectedStyle = style
                         } label: {
@@ -68,11 +72,11 @@ struct ControlPopoverView: View {
                             .padding(.vertical, 10)
                             .background(
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(isSelected ? tint.opacity(0.15) : Color.secondary.opacity(0.06))
+                                    .fill(isSelected ? tint.opacity(0.16) : Color.secondary.opacity(0.06))
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .stroke(isSelected ? tint.opacity(0.55) : Color.secondary.opacity(0.14), lineWidth: isSelected ? 1.2 : 0.7)
+                                    .stroke(isSelected ? tint.opacity(0.58) : Color.secondary.opacity(0.14), lineWidth: isSelected ? 1.2 : 0.7)
                             )
                         }
                         .buttonStyle(.plain)
@@ -122,7 +126,7 @@ struct ControlPopoverView: View {
             }
         }
         .padding(14)
-        .frame(width: 240)
+        .frame(width: 248)
         .onAppear {
             launchAtLogin = (SMAppService.mainApp.status == .enabled)
         }

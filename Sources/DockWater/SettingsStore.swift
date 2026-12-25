@@ -4,6 +4,7 @@ import Combine
 enum VisualStyle: String, CaseIterable, Identifiable {
     case ocean
     case honey
+    case dune
 
     var id: String { rawValue }
 
@@ -11,6 +12,7 @@ enum VisualStyle: String, CaseIterable, Identifiable {
         switch self {
         case .ocean: return "海浪"
         case .honey: return "蜂蜜"
+        case .dune: return "流沙"
         }
     }
 
@@ -18,6 +20,7 @@ enum VisualStyle: String, CaseIterable, Identifiable {
         switch self {
         case .ocean: return "water.waves"
         case .honey: return "drop.fill"
+        case .dune: return "mountain.2.fill"
         }
     }
 }

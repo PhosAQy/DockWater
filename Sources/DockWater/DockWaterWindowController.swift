@@ -67,6 +67,7 @@ final class DockWaterWindowController {
         backHeights: [Float],
         foam: [Float],
         particles: [WaterParticle],
+        sandGrains: [SandGrain],
         visualConfig: VisualConfig,
         style: VisualStyle,
         opacity: CGFloat,
@@ -90,6 +91,7 @@ final class DockWaterWindowController {
         waterView.backHeights = backHeights
         waterView.foam = foam
         waterView.particles = particles
+        waterView.sandGrains = sandGrains
         waterView.visualConfig = visualConfig
         waterView.style = style
         waterView.opacityScale = opacity
