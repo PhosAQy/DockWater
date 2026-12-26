@@ -61,6 +61,11 @@ final class WaterSimulation {
     private var rightDelta: [Float]
     private var sandBins = [Float](repeating: 0, count: 200)
     private var prevSandEnergy = [Float](repeating: 0, count: 200)
+    // Pre-allocated scratch buffers to avoid per-frame heap allocations at 60–120 FPS.
+    private var mergedCols = [Float](repeating: 0, count: 200)
+    private var spectrumOut = [Float](repeating: 0, count: 200)
+    private var sandLevelBuf = [Float](repeating: 0, count: 200)
+    private var sandKickBuf = [Float](repeating: 0, count: 200)
     private var smoothCentroid: Float = 0.35
     private var shimmerPhase: Float = 0
     private var pourElapsed: Float = 10.0
@@ -131,24 +136,44 @@ final class WaterSimulation {
         }
     }
 
-    private struct SpectrumProfile {
-        let levels: [Float]     // columnCount left->right (bass -> mid -> treble) with strong pitch contrast
+    private struct SpectrumSummary {
         let energy: Float       // merged stereo RMS energy
         let hold: Float         // merged stereo slow hold
         let agitation: Float    // merged spectral flux + high energy
         let centroid: Float     // smoothed pitch center of mass (0.06 ... 0.94)
     }
 
-    private func computeSpectrumProfile(audio: AudioSnapshot, peakExp: Float, dtScale: Float) -> SpectrumProfile {
+    /// True whenever pouring, interactive ripples, cursor press, particles, foam, or wave velocity
+    /// still need high-rate 60–120 FPS updates. When false and audio is silent, the host can drop
+    /// to a low-rate idle heartbeat and skip redundant redraws.
+    var hasActiveMotion: Bool {
+        if pourElapsed < pourDuration { return true }
+        if trackWavePos >= -0.15 { return true }
+        if !bassRipples.isEmpty { return true }
+        if pointerDepth > 0.004 { return true }
+        if !particles.isEmpty || !sandGrains.isEmpty { return true }
+        for i in 0..<columnCount {
+            if abs(frontVel[i]) > 0.0008 || abs(backVel[i]) > 0.0008 || foam[i] > 0.006 {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Populates `spectrumOut` in-place with zero per-frame array allocations.
+    private func computeSpectrumProfile(audio: AudioSnapshot, peakExp: Float, dtScale: Float) -> SpectrumSummary {
         let count = columnCount
+        if mergedCols.count != count { mergedCols = [Float](repeating: 0, count: count) }
+        if spectrumOut.count != count { spectrumOut = [Float](repeating: 0, count: count) }
+
         let energy = max(audio.energyL, audio.energyR) * 0.55 + (audio.energyL + audio.energyR) * 0.225
         let hold = max(audio.holdL, audio.holdR) * 0.55 + (audio.holdL + audio.holdR) * 0.225
         let agitation = max(audio.agitationL, audio.agitationR) * 0.55 + (audio.agitationL + audio.agitationR) * 0.225
 
         let bandCount = min(audio.bandsL.count, audio.bandsR.count)
         guard !audio.isSilent && bandCount > 1 else {
-            return SpectrumProfile(
-                levels: [Float](repeating: 0, count: count),
+            for i in 0..<count { spectrumOut[i] = 0 }
+            return SpectrumSummary(
                 energy: energy,
                 hold: hold,
                 agitation: agitation,
@@ -156,7 +181,6 @@ final class WaterSimulation {
             )
         }
 
-        var mergedCols = [Float](repeating: 0, count: count)
         var sum: Float = 0
         var maxVal: Float = 0
         var centNum: Float = 0
@@ -171,13 +195,11 @@ final class WaterSimulation {
             let prevIdx = max(0, idx0 - 1)
             let nextIdx = min(bandCount - 1, idx1 + 1)
 
-            func sample(_ bands: [Float]) -> Float {
-                let c = bands[idx0] * (1 - frac) + bands[idx1] * frac
-                return bands[prevIdx] * 0.08 + c * 0.84 + bands[nextIdx] * 0.08
-            }
+            let lCenter = audio.bandsL[idx0] * (1 - frac) + audio.bandsL[idx1] * frac
+            let vL = audio.bandsL[prevIdx] * 0.08 + lCenter * 0.84 + audio.bandsL[nextIdx] * 0.08
+            let rCenter = audio.bandsR[idx0] * (1 - frac) + audio.bandsR[idx1] * frac
+            let vR = audio.bandsR[prevIdx] * 0.08 + rCenter * 0.84 + audio.bandsR[nextIdx] * 0.08
 
-            let vL = sample(audio.bandsL)
-            let vR = sample(audio.bandsR)
             let m = max(0, max(vL, vR) * 0.55 + (vL + vR) * 0.225)
             mergedCols[i] = m
             sum += m
@@ -194,7 +216,6 @@ final class WaterSimulation {
         // Aggressive floor cut + sharp exponent keeps quiet edge bands calm and active bands unmistakable.
         let floorCut = min(0.32, mean * 0.72)
         let denom = max(0.24, maxVal - floorCut)
-        var out = [Float](repeating: 0, count: count)
         for i in 0..<count {
             let u = Float(i) / Float(count - 1)
             let m = mergedCols[i]
@@ -202,11 +223,11 @@ final class WaterSimulation {
             let contrast = m * 0.22 + pow(rel, 1.85) * maxVal * 0.78
             // Narrower centroid swell preserves simultaneous distinct peaks across the spectrum.
             let dist = (u - smoothCentroid) / 0.17
-            let centSwell = exp(-dist * dist) * maxVal
+            let centSwell = exp(-(dist * dist)) * maxVal
             let combined = contrast * 0.86 + centSwell * 0.14
-            out[i] = pow(max(0, min(1.0, combined)), peakExp)
+            spectrumOut[i] = pow(max(0, min(1.0, combined)), peakExp)
         }
-        return SpectrumProfile(levels: out, energy: energy, hold: hold, agitation: agitation, centroid: smoothCentroid)
+        return SpectrumSummary(energy: energy, hold: hold, agitation: agitation, centroid: smoothCentroid)
     }
 
     func triggerPourIn(style: VisualStyle) {
@@ -421,19 +442,19 @@ final class WaterSimulation {
             initSandBed()
         }
 
-        // 1. Acoustic mounding & dry-sand settling on the solid bottom-anchored pile.
-        let profile = computeSpectrumProfile(audio: audio, peakExp: 0.96, dtScale: dtScale)
-        var colLevel = [Float](repeating: 0, count: count)
-        var colKick = [Float](repeating: 0, count: count)
+        // 1. Acoustic mounding & dry-sand settling on the solid bottom-anchored pile (reusing scratch buffers).
+        _ = computeSpectrumProfile(audio: audio, peakExp: 0.96, dtScale: dtScale)
+        if sandLevelBuf.count != count { sandLevelBuf = [Float](repeating: 0, count: count) }
+        if sandKickBuf.count != count { sandKickBuf = [Float](repeating: 0, count: count) }
         let riseRate = min(1.0, (pourT != nil ? 0.34 : 0.26) * dtScale)
         let fallRate = min(1.0, 0.082 * dtScale)
 
         for i in 0..<count {
             let u = Float(i) / Float(count - 1)
-            let lvl = audio.isSilent ? 0 : min(1.0, profile.levels[i])
-            colLevel[i] = lvl
+            let lvl = audio.isSilent ? 0 : min(1.0, spectrumOut[i])
+            sandLevelBuf[i] = lvl
             let kick = audio.isSilent ? 0 : max(0, lvl - prevSandEnergy[i])
-            colKick[i] = kick
+            sandKickBuf[i] = kick
             prevSandEnergy[i] += (lvl - prevSandEnergy[i]) * (lvl > prevSandEnergy[i] ? 0.54 : 0.20)
 
             let rest = restingSandHeight(u: u)
@@ -531,8 +552,8 @@ final class WaterSimulation {
             let spawnAttempts = 30
             for _ in 0..<spawnAttempts where sandGrains.count < maxSandAirborne {
                 let col = 1 + Int(nextRandom() * Float(count - 2))
-                let lvl = colLevel[col]
-                let kick = colKick[col]
+                let lvl = sandLevelBuf[col]
+                let kick = sandKickBuf[col]
                 let slope = sandBins[col + 1] - sandBins[col - 1]
                 let isSteep = abs(slope) > 0.022
                 let launchProb = kick * 1.25 + max(0, lvl - 0.24) * 0.20 + (isSteep ? 0.10 : 0)
@@ -632,7 +653,7 @@ final class WaterSimulation {
 
         for i in 0..<columnCount {
             let u = Float(i) / Float(columnCount - 1)
-            let sharpBand = profile.levels[i]
+            let sharpBand = spectrumOut[i]
             // Pure frequency-driven lift so inactive far edges stay calm and active bands pop unmistakably.
             let freqLift = sharpBand * (isHoney ? 0.56 : 0.61) * max(0.65, freqW)
             let localDrive = sharpBand
@@ -775,8 +796,10 @@ final class WaterSimulation {
                 frontVel[i] *= (1.0 - 0.55 * pressMask)
             }
 
-            let backWave = sin(u * (isHoney ? 13.0 : 22.0) - shimmerPhase * (isHoney ? 1.55 : 4.0 * agSpeed))
-                * (isHoney ? (0.018 + 0.022 * localDrive) : (0.020 + 0.042 * localDrive))
+            let backWave: Float = audio.isSilent
+                ? 0
+                : sin(u * (isHoney ? 13.0 : 22.0) - shimmerPhase * (isHoney ? 1.55 : 4.0 * agSpeed))
+                    * (isHoney ? (0.018 + 0.022 * localDrive) : (0.020 + 0.042 * localDrive))
             var rawBack = (baseLevel * 0.92 + (targetFront - baseLevel) * 0.68 + backWave)
             if pressMask > 0.001 {
                 rawBack = rawBack * (1.0 - pressMask) + 0.078 * pressMask

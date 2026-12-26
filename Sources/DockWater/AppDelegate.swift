@@ -1,7 +1,13 @@
 import AppKit
+import QuartzCore
 import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private enum FrameRateTier: Equatable {
+        case active(lowPower: Bool)
+        case idle
+        case sleepingOrHidden
+    }
     private let settings = SettingsStore.shared
     private let visualConfigLoader = VisualConfigLoader()
     private let state = AppStatusModel()
@@ -14,7 +20,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var gateController: PermissionGateWindowController?
     private var statusBarController: StatusBarController?
 
-    private var renderTimer: Timer?
+    private var displayLink: CADisplayLink?
+    private var currentFrameRateTier: FrameRateTier?
+    private var isScreenAsleep = false
+    private var idleFramesRemaining = 0
+    private var lastIdleFrame: NSRect = .zero
+    private var lastIdleStyle: VisualStyle?
+    private var lastIdleOpacity: Float = -1
+    private var lastIdleWasVisible = false
+    private var workspacePowerObservers: [NSObjectProtocol] = []
     private var gateTimer: Timer?
     private var lastFrameTime: TimeInterval = ProcessInfo.processInfo.systemUptime
     private var lastLoggedGeometry: DockGeometry?
@@ -36,6 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
         registerDefaultLaunchAtLoginIfNeeded()
         installTrackChangeObservers()
+        installPowerAndSleepObservers()
 
         audioEngine.onStatusChange = { [weak self] status in
             guard let self else { return }
@@ -143,7 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        renderTimer?.invalidate()
+        stopRenderLoop()
         gateTimer?.invalidate()
         dockTracker.stop()
         audioEngine.stop()
@@ -152,6 +167,92 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             dc.removeObserver(token)
         }
         distributedObservers.removeAll()
+        let ws = NSWorkspace.shared.notificationCenter
+        for token in workspacePowerObservers {
+            ws.removeObserver(token)
+        }
+        workspacePowerObservers.removeAll()
+        NotificationCenter.default.removeObserver(self, name: .NSProcessInfoPowerStateDidChange, object: nil)
+    }
+
+    private func installPowerAndSleepObservers() {
+        let ws = NSWorkspace.shared.notificationCenter
+        let pauseEvents: [Notification.Name] = [
+            NSWorkspace.screensDidSleepNotification,
+            NSWorkspace.sessionDidResignActiveNotification
+        ]
+        let resumeEvents: [Notification.Name] = [
+            NSWorkspace.screensDidWakeNotification,
+            NSWorkspace.sessionDidBecomeActiveNotification
+        ]
+        for name in pauseEvents {
+            let token = ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.isScreenAsleep = true
+                self?.displayLink?.isPaused = true
+            }
+            workspacePowerObservers.append(token)
+        }
+        for name in resumeEvents {
+            let token = ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                self.isScreenAsleep = false
+                self.lastFrameTime = ProcessInfo.processInfo.systemUptime
+                self.idleFramesRemaining = 4
+                self.displayLink?.isPaused = false
+                self.applyFrameRateTier(.active(lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled))
+            }
+            workspacePowerObservers.append(token)
+        }
+        NotificationCenter.default.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, let current = self.currentFrameRateTier else { return }
+            if case .active = current {
+                self.applyFrameRateTier(.active(lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled))
+            }
+        }
+    }
+
+    private func startRenderLoop() {
+        stopRenderLoop()
+        lastFrameTime = ProcessInfo.processInfo.systemUptime
+        currentFrameRateTier = nil
+        let link = windowController.window.displayLink(target: self, selector: #selector(handleDisplayLink(_:)))
+        link.isPaused = isScreenAsleep
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+        applyFrameRateTier(.active(lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled))
+    }
+
+    private func stopRenderLoop() {
+        displayLink?.invalidate()
+        displayLink = nil
+        currentFrameRateTier = nil
+    }
+
+    private func applyFrameRateTier(_ tier: FrameRateTier) {
+        guard let link = displayLink, tier != currentFrameRateTier else { return }
+        currentFrameRateTier = tier
+        switch tier {
+        case .active(let lowPower):
+            if lowPower {
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
+            } else {
+                // Uses native 120Hz ProMotion when available, smoothly 60Hz on standard displays.
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
+            }
+        case .idle:
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 6, maximum: 12, preferred: 10)
+        case .sleepingOrHidden:
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 4, maximum: 10, preferred: 6)
+        }
+    }
+
+    @objc private func handleDisplayLink(_ link: CADisplayLink) {
+        guard !isScreenAsleep else { return }
+        tick()
     }
 
     private func installTrackChangeObservers() {
@@ -213,8 +314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         isUnlocked = false
         wasEnabled = false
         pendingPourStyle = nil
-        renderTimer?.invalidate()
-        renderTimer = nil
+        stopRenderLoop()
         windowController.hide()
         statusBarController?.closePopover()
 
@@ -295,12 +395,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             audioEngine.start()
         }
 
-        lastFrameTime = ProcessInfo.processInfo.systemUptime
-        renderTimer?.invalidate()
-        renderTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            self?.tick()
-        }
-        renderTimer?.tolerance = 0.002
+        startRenderLoop()
     }
 
     private func registerDefaultLaunchAtLoginIfNeeded() {
@@ -345,8 +440,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !settings.isEnabled {
             wasEnabled = false
             pendingPourStyle = nil
-            // Keep original smooth fade-out when turned off, then idle completely at visibility == 0.
+            // Keep original smooth fade-out when turned off, then idle at ultra-low heartbeat.
             if simulation.visibility > 0.005 {
+                applyFrameRateTier(.active(lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled))
                 simulation.step(audio: snap, settings: settings, config: visualConfigLoader.current, style: displayedStyle, forceFadeOut: true, dt: dt)
                 windowController.updateFrame(
                     frontHeights: simulation.frontHeights,
@@ -362,20 +458,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     enabled: true
                 )
             } else {
-                windowController.updateFrame(
-                    frontHeights: simulation.frontHeights,
-                    backHeights: simulation.backHeights,
-                    foam: simulation.foam,
-                    particles: simulation.particles,
-                    sandGrains: simulation.sandGrains,
-                    pour: PourSnapshot(),
-                    visualConfig: visualConfigLoader.current,
-                    style: displayedStyle,
-                    opacity: CGFloat(settings.opacity),
-                    visibility: 0,
-                    enabled: false
-                )
+                applyFrameRateTier(.sleepingOrHidden)
+                if lastIdleWasVisible {
+                    lastIdleWasVisible = false
+                    windowController.updateFrame(
+                        frontHeights: simulation.frontHeights,
+                        backHeights: simulation.backHeights,
+                        foam: simulation.foam,
+                        particles: simulation.particles,
+                        sandGrains: simulation.sandGrains,
+                        pour: PourSnapshot(),
+                        visualConfig: visualConfigLoader.current,
+                        style: displayedStyle,
+                        opacity: CGFloat(settings.opacity),
+                        visibility: 0,
+                        enabled: false
+                    )
+                }
             }
+            return
+        }
+
+        // Skip simulation and drawing while Dock is auto-hidden; wake immediately when it reappears.
+        let isDockHidden = windowController.window.alphaValue <= 0.01
+        if isDockHidden && wasEnabled && pendingPourStyle == nil && settings.selectedStyle == displayedStyle {
+            applyFrameRateTier(.sleepingOrHidden)
+            lastIdleWasVisible = false
             return
         }
 
@@ -409,20 +517,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let pointer = currentPointerInteraction(dt: dt)
-        simulation.step(audio: snap, settings: settings, config: visualConfigLoader.current, style: displayedStyle, forceFadeOut: forceFadeOut, pointer: pointer, dt: dt)
+        let isActivelyDriven = !snap.isSilent || forceFadeOut || pointer.active || pendingPourStyle != nil || simulation.visibility < 0.995 || simulation.hasActiveMotion
+        let dockFrame = windowController.window.frame
+        let needsStaticRedraw = !lastIdleWasVisible
+            || lastIdleFrame != dockFrame
+            || lastIdleStyle != displayedStyle
+            || abs(lastIdleOpacity - Float(settings.opacity)) > 0.001
 
-        windowController.updateFrame(
-            frontHeights: simulation.frontHeights,
-            backHeights: simulation.backHeights,
-            foam: simulation.foam,
-            particles: simulation.particles,
-            sandGrains: simulation.sandGrains,
-            pour: simulation.pourSnapshot,
-            visualConfig: visualConfigLoader.current,
-            style: displayedStyle,
-            opacity: CGFloat(settings.opacity),
-            visibility: CGFloat(simulation.visibility),
-            enabled: true
-        )
+        if isActivelyDriven || needsStaticRedraw {
+            idleFramesRemaining = isActivelyDriven ? 4 : max(0, idleFramesRemaining - 1)
+            applyFrameRateTier(.active(lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled))
+            simulation.step(audio: snap, settings: settings, config: visualConfigLoader.current, style: displayedStyle, forceFadeOut: forceFadeOut, pointer: pointer, dt: dt)
+            windowController.updateFrame(
+                frontHeights: simulation.frontHeights,
+                backHeights: simulation.backHeights,
+                foam: simulation.foam,
+                particles: simulation.particles,
+                sandGrains: simulation.sandGrains,
+                pour: simulation.pourSnapshot,
+                visualConfig: visualConfigLoader.current,
+                style: displayedStyle,
+                opacity: CGFloat(settings.opacity),
+                visibility: CGFloat(simulation.visibility),
+                enabled: true
+            )
+            lastIdleWasVisible = true
+            lastIdleFrame = dockFrame
+            lastIdleStyle = displayedStyle
+            lastIdleOpacity = Float(settings.opacity)
+        } else if idleFramesRemaining > 0 {
+            idleFramesRemaining -= 1
+            simulation.step(audio: snap, settings: settings, config: visualConfigLoader.current, style: displayedStyle, forceFadeOut: false, pointer: pointer, dt: dt)
+            windowController.updateFrame(
+                frontHeights: simulation.frontHeights,
+                backHeights: simulation.backHeights,
+                foam: simulation.foam,
+                particles: simulation.particles,
+                sandGrains: simulation.sandGrains,
+                pour: simulation.pourSnapshot,
+                visualConfig: visualConfigLoader.current,
+                style: displayedStyle,
+                opacity: CGFloat(settings.opacity),
+                visibility: CGFloat(simulation.visibility),
+                enabled: true
+            )
+        } else {
+            // Truly calm/silent with settled surface: drop to ~10 Hz heartbeat and skip redraws completely.
+            applyFrameRateTier(.idle)
+        }
     }
 }

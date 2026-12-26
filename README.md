@@ -1,54 +1,69 @@
 # DockWater
 
-克制、无霓虹的 macOS 桌面音乐海浪动效：藏在原生动态玻璃 Dock 正后方，随系统实时立体声音频起伏。
+克制、无霓虹的 macOS 桌面音乐动效：藏在原生动态玻璃 Dock 正后方，随系统实时立体声音频起伏。
 
 ## 特性
 - **严格藏在玻璃 Dock 后方**：无边框透明窗口置于 `dockWindow - 1`（layer 19），鼠标完全穿透，按 Dock 胶囊圆角裁剪。
-- **居中低频 + 双声道对称展开**：正中为低频鼓点/贝斯，左侧为左声道中高频、右侧为右声道中高频（`50 Hz – 9.5 kHz`，独立双 `2048`-FFT + 粉红噪声听感斜率补偿），叠加 L/R 能量倾斜。
-- **细粒度陡浪与浪花泡沫**：200 列弹簧耦合浅水波模拟，带浪峰白沫带、峰顶泡沫团、水下微气泡和飞溅浪花粒子。
-- **实时对齐真实 Dock**：授权辅助功能后通过 `AXObserver` + 边缘 60 Hz 追踪实时跟随 Dock 宽度、位置、放大与自动隐藏。
-- **热更新样式配置**：颜色、波幅、`maxHeight`、陡度、泡沫与粒子参数保存在 `~/Library/Application Support/DockWater/visuals.json`，修改后 `0.45s` 内热生效，更新版本不会覆盖你的个性化参数。
-- **原生自动更新**：集成 [Sparkle 2](https://sparkle-project.org/)，通过 GitHub Releases + EdDSA 签名 `appcast.xml` 自动检查与安装更新。
+- **4 种物理质感样式**（菜单栏 2×2 卡片切换）：
+  - **`清水`（默认）**：清透玻璃水面与克制白沫。
+  - **`海浪`**：Display P3 鲜亮海蓝，带适中浪花与泡沫。
+  - **`蜂蜜`**：暖金明亮流动蜂蜜与随波气泡。
+  - **`流沙`**：哑光实体沙堆（高度场 + 安息角松弛），击打扬沙回落堆积。
+- **从左到右宽频谱响应**：`40 Hz – 12000 Hz` 对数频段左低右高映射（立体声融合 + 底噪门限切割），开关打开/切换样式时先渐隐、再从左上内嵌洞口垂直灌入并向左→右漫开；静音时平稳保持在底部不突降。
+- **细腻物理互动**：
+  - **鼠标进 Dock 弧形压水/压沙**：严格进入 Dock 后平滑缓压（`~0.28s`），压出约 1.5 个图标宽的自然弧形低谷（不受音乐起伏影响），两侧自然隆起双峰。
+  - **切歌轻轻换浪**：支持 Apple Music、Spotify、QQ 音乐、网易云音乐通知监听，并内置通用音频间隔检测（适配网易云音乐 3.1.15 与网页播放器）。
+  - **低音重击水平波纹**：检测 `40–130 Hz` 低频瞬态，鼓点砸下时从左向右扩散水平涟漪。
+- **macOS 26 (Tahoe) 透射增强**：检测到 macOS 26 时自动提高本体不透明度、高光线与泡沫对比度，应对更重的磨砂玻璃模糊（macOS 27 保持原样）。
+- **低功耗动态帧率**：基于 `CADisplayLink`（ProMotion 最高 120Hz / 低电量模式 30 FPS）；静音静止后自动降到 `~10 Hz` 心跳并跳过重绘，Dock 自动隐藏降到 `~6 Hz`，息屏/锁屏直接暂停渲染；预分配复用模拟缓冲，零每帧临时数组分配。
+- **热更新参数与自动更新**：参数位于 `~/Library/Application Support/DockWater/visuals.json`（`0.45s` 热生效）；集成 [Sparkle 2](https://sparkle-project.org/)，通过 GitHub Releases + EdDSA 签名 `appcast.xml` 自动更新。
 
 ## 安装
 1. 前往 [Releases](https://github.com/PhosAQy/DockWater/releases/latest) 下载最新的 `DockWater-*.dmg`。
 2. 打开 DMG，将 `DockWater.app` 拖入「应用程序」（`/Applications`）。
-3. 首次运行（未配 Apple Developer ID 公证时）：
-   - 在终端执行一次：`xattr -dr com.apple.quarantine /Applications/DockWater.app`（或在 Finder 中右键打开）。
-4. 首次启动会进入 3 步引导门禁（未完成授权前不会运行）：
-   - **辅助功能**：点「去授权辅助功能」，在「隐私与安全性 → 辅助功能」开启 `DockWater`，若未刷新点「我已开启，重启检测」。
-   - **系统音频录制**：点「请求系统音频权限」，在弹窗中点击允许（原生 Core Audio Process Tap，无需虚拟声卡），可通过引导内实时电平条验证。
-   - **液态玻璃调至最透明**：点「打开外观设置」，在「外观 → 液态玻璃」中把透明度拉到最透明（清透 / `0%`），并确保未开启「降低透明度」。
+3. 首次运行（当前使用自签证书，尚未做 Apple Developer ID 公证）：
+   - 在终端执行一次：`xattr -dr com.apple.quarantine /Applications/DockWater.app`（解除隔离，避免落入 `AppTranslocation` 临时目录）。
+4. 首次启动使用 **Grok Bot 式单行贴靠引导条**（无臃肿大窗口）：
+   - **辅助功能**：自动打开「系统设置 → 辅助功能」并在窗口上方停靠单行浮条；直接按住虚线框里的 `DockWater.app` 拖进下方列表并打开开关，无需点 `+` 搜索。
+   - **系统音频录制**：自动把系统弹窗置顶；点「允许」后有声音即自动完成（无声可点「我已允许」），也可点「打开设置」贴靠到系统设置上方操作。
+   - **液态玻璃透明度**：如系统支持 `NSGlassTintAmount` 且未拉到最透明（或开启了「降低透明度」），会自动打开对应设置并提示调至清透；macOS 26 无连续滑块会自动跳过。
 
 ## 自动更新
-- 启动后会自动通过 Sparkle 检查更新；也可随时点菜单栏水波图标 → **「检查更新」**。
 - 更新源：`https://github.com/PhosAQy/DockWater/releases/latest/download/appcast.xml`
+- 可随时点击菜单栏水波图标 → **「检查更新」**。
 
-## 本地开发与构建
+## 本地开发与验证
 要求：macOS 14.2+、Swift 5.9+ / Xcode Command Line Tools。
 
 ```bash
-# 生成应用图标（已提交 Resources/AppIcon.icns，仅需改动时重跑）
-swift scripts/generate-icon.swift Resources/AppIcon.icns
-
 # 构建 DockWater.app（输出到 build/DockWater.app）
 ./scripts/build-app.sh
 
-# 打包 DMG（输出到 dist/DockWater-<version>.dmg）
+# 运行物理模拟不变量校验（越界、NaN、静止收敛、互动触发）
+swiftc -target arm64-apple-macosx14.0 -framework Foundation \
+  scripts/verify-sim.swift \
+  Sources/DockWater/WaterSimulation.swift \
+  Sources/DockWater/SettingsStore.swift \
+  Sources/DockWater/VisualConfig.swift \
+  Sources/DockWater/AudioTapEngine.swift \
+  -o /tmp/dockwater-verify-sim && /tmp/dockwater-verify-sim && rm -f /tmp/dockwater-verify-sim
+
+# 打包 DMG & ZIP（输出到 dist/）
 ./scripts/make-dmg.sh
 ```
 
-## 发版流程
-在 GitHub 仓库 Secrets 中配置：
-- `SPARKLE_PRIVATE_KEY`（必需）：EdDSA 私钥（公钥已写入 `Resources/Info.plist` 的 `SUPublicEDKey`）。
-- `CODESIGN_P12_BASE64` / `CODESIGN_P12_PASSWORD` / `CODESIGN_IDENTITY`（已配置固定 `DockWater Signing` 证书）：确保所有版本的 `designated requirement` 永久一致，不再因 ad-hoc `cdhash` 变化反复丢权限。如未来升级为付费 Apple Developer ID 证书并配置公证，只需替换这组 Secret 即可（`scripts/build-app.sh` 会自动启用 `--options runtime --timestamp`）。
-
-推送版本标签即可触发 GitHub Actions 自动构建、打包 DMG/ZIP、签名 `appcast.xml` 并发布 Release：
+## 一键发版流程
+使用固定证书 `DockWater Signing`（`001FFB9CC997CDD16E5CDFA7BF03747A9865B060`）保持跨版本 `designated requirement` 一致，避免更新后丢失辅助功能权限。
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+# 仅本地构建、校验模拟不变量并生成/检查 appcast.xml（不提交、不发布）
+./scripts/release.sh --dry-run
+
+# 正式发版（自动校验真实文件名 appcast.xml、裸请求 HTTP 200 及取消重复排队的 CI）
+./scripts/release.sh --version 0.1.16 --build 17 --notes-file notes.md
 ```
+
+> 提示：不要在 `gh release create` 中使用 `appcast-X.Y.Z.xml#appcast.xml` 写法（`#` 只会改 label 不会改真实文件名）。`scripts/release.sh` 已强制校验资产真实文件名为 `appcast.xml` 且最终返回 `HTTP 200`。
 
 ## License
 [MIT](LICENSE)
