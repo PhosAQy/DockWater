@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var dockTracker = DockTracker(settings: settings)
     private let simulation = WaterSimulation()
     private let windowController = DockWaterWindowController()
+    private lazy var menuOverlay = DockMenuOverlayController(settings: settings)
     private let gateModel = PermissionGateModel()
     private var gateController: PermissionGateWindowController?
     private var statusBarController: StatusBarController?
@@ -67,6 +68,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         dockTracker.onStateChange = { [weak self] st in
             self?.state.trackingState = st
+        }
+
+        menuOverlay.onMenuVisibilityChanged = { [weak self] open in
+            guard let self else { return }
+            self.idleFramesRemaining = 6
+            if open {
+                self.pendingPourStyle = nil
+                self.applyFrameRateTier(.active(lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled))
+            } else {
+                self.displayedStyle = self.settings.selectedStyle
+                self.pendingPourStyle = nil
+            }
+        }
+        menuOverlay.onSelectStyle = { [weak self] style in
+            guard let self else { return }
+            self.displayedStyle = style
+            self.pendingPourStyle = nil
+            self.idleFramesRemaining = 6
+            self.wasEnabled = true
+        }
+        menuOverlay.onToggleEnabled = { [weak self] in
+            self?.idleFramesRemaining = 6
         }
 
         dockTracker.onUpdate = { [weak self] geom in
@@ -160,6 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         stopRenderLoop()
         gateTimer?.invalidate()
+        menuOverlay.hideAll()
         dockTracker.stop()
         audioEngine.stop()
         let dc = DistributedNotificationCenter.default()
@@ -219,7 +243,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stopRenderLoop()
         lastFrameTime = ProcessInfo.processInfo.systemUptime
         currentFrameRateTier = nil
-        let link = windowController.window.displayLink(target: self, selector: #selector(handleDisplayLink(_:)))
+        let link: CADisplayLink
+        if let screen = windowController.window.screen ?? NSScreen.main {
+            link = screen.displayLink(target: self, selector: #selector(handleDisplayLink(_:)))
+        } else {
+            link = windowController.window.displayLink(target: self, selector: #selector(handleDisplayLink(_:)))
+        }
         link.isPaused = isScreenAsleep
         link.add(to: .main, forMode: .common)
         displayLink = link
@@ -315,6 +344,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         wasEnabled = false
         pendingPourStyle = nil
         stopRenderLoop()
+        menuOverlay.hideAll()
         windowController.hide()
         statusBarController?.closePopover()
 
@@ -435,14 +465,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dockTracker.tick(now: now)
         visualConfigLoader.tick(now: now)
 
-        audioEngine.enablePianoAnalysis = (displayedStyle == .piano || settings.selectedStyle == .piano)
+        let dockFrameNow = windowController.window.frame
+        let isDockHiddenNow = windowController.window.alphaValue <= 0.01
+        menuOverlay.tick(
+            now: now,
+            dockFrame: dockFrameNow,
+            cornerRadius: windowController.waterView.cornerRadius,
+            isDockHidden: isDockHiddenNow,
+            unlocked: isUnlocked
+        )
+
+        let isMenuOpen = menuOverlay.isMenuOpen
+        let effectiveTargetStyle = menuOverlay.activePreviewStyle ?? settings.selectedStyle
+        audioEngine.enablePianoAnalysis = (displayedStyle == .piano || effectiveTargetStyle == .piano)
+        audioEngine.pianoMode = settings.pianoMode
+        audioEngine.pianoVocalCut = settings.pianoVocalCut
         let snap = audioEngine.snapshot(dt: dt, demoMode: settings.demoMode)
 
         if !settings.isEnabled {
             wasEnabled = false
             pendingPourStyle = nil
             // Keep original smooth fade-out when turned off, then idle at ultra-low heartbeat.
-            if simulation.visibility > 0.005 {
+            if simulation.visibility > 0.005 || isMenuOpen {
                 applyFrameRateTier(.active(lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled))
                 simulation.step(audio: snap, settings: settings, config: visualConfigLoader.current, style: displayedStyle, forceFadeOut: true, dt: dt)
                 windowController.updateFrame(
@@ -459,6 +503,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     visibility: CGFloat(simulation.visibility),
                     enabled: true
                 )
+                if isMenuOpen {
+                    menuOverlay.updatePreviewFrame(
+                        frontHeights: simulation.frontHeights,
+                        backHeights: simulation.backHeights,
+                        foam: simulation.foam,
+                        particles: simulation.particles,
+                        sandGrains: simulation.sandGrains,
+                        pianoKeys: simulation.pianoKeys,
+                        pour: simulation.pourSnapshot,
+                        visualConfig: visualConfigLoader.current,
+                        style: displayedStyle,
+                        opacity: CGFloat(settings.opacity),
+                        visibility: CGFloat(simulation.visibility)
+                    )
+                }
             } else {
                 applyFrameRateTier(.sleepingOrHidden)
                 if lastIdleWasVisible {
@@ -482,44 +541,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // Skip simulation and drawing while Dock is auto-hidden; wake immediately when it reappears.
-        let isDockHidden = windowController.window.alphaValue <= 0.01
-        if isDockHidden && wasEnabled && pendingPourStyle == nil && settings.selectedStyle == displayedStyle {
+        if isDockHiddenNow && wasEnabled && pendingPourStyle == nil && settings.selectedStyle == displayedStyle && !isMenuOpen {
             applyFrameRateTier(.sleepingOrHidden)
             lastIdleWasVisible = false
             return
         }
 
-        // Turning ON from off/initial launch: wait out any residual fade-out, then pour/reveal in.
-        if !wasEnabled {
-            wasEnabled = true
-            if simulation.visibility <= 0.02 {
-                displayedStyle = settings.selectedStyle
-                pendingPourStyle = nil
-                simulation.triggerPourIn(style: displayedStyle)
-            } else {
-                pendingPourStyle = settings.selectedStyle
-            }
-        } else if settings.selectedStyle != displayedStyle {
-            // Style switched: fade out the current style first, then reveal the new one.
-            pendingPourStyle = settings.selectedStyle
-        } else if pendingPourStyle != nil && settings.selectedStyle == displayedStyle && simulation.visibility > 0.02 {
-            pendingPourStyle = nil
-        }
-
         var forceFadeOut = false
-        if let target = pendingPourStyle {
-            if simulation.visibility <= 0.02 {
-                displayedStyle = target
+        if isMenuOpen {
+            // Game-menu preview mode: switch instantaneously on hover/click with zero fade delay.
+            wasEnabled = true
+            pendingPourStyle = nil
+            if displayedStyle != effectiveTargetStyle {
+                displayedStyle = effectiveTargetStyle
+                if simulation.visibility < 0.9 {
+                    simulation.triggerPourIn(style: displayedStyle)
+                }
+            }
+        } else {
+            // Turning ON from off/initial launch: wait out any residual fade-out, then pour/reveal in.
+            if !wasEnabled {
+                wasEnabled = true
+                if simulation.visibility <= 0.02 {
+                    displayedStyle = settings.selectedStyle
+                    pendingPourStyle = nil
+                    simulation.triggerPourIn(style: displayedStyle)
+                } else {
+                    pendingPourStyle = settings.selectedStyle
+                }
+            } else if settings.selectedStyle != displayedStyle {
+                // Style switched: fade out the current style first, then reveal the new one.
+                pendingPourStyle = settings.selectedStyle
+            } else if pendingPourStyle != nil && settings.selectedStyle == displayedStyle && simulation.visibility > 0.02 {
                 pendingPourStyle = nil
-                simulation.triggerPourIn(style: displayedStyle)
-            } else {
-                forceFadeOut = true
+            }
+
+            if let target = pendingPourStyle {
+                if simulation.visibility <= 0.02 {
+                    displayedStyle = target
+                    pendingPourStyle = nil
+                    simulation.triggerPourIn(style: displayedStyle)
+                } else {
+                    forceFadeOut = true
+                }
             }
         }
 
-        let pointer = currentPointerInteraction(dt: dt)
-        let isActivelyDriven = !snap.isSilent || forceFadeOut || pointer.active || pendingPourStyle != nil || simulation.visibility < 0.995 || simulation.hasActiveMotion
-        let dockFrame = windowController.window.frame
+        let pointer = isMenuOpen ? PointerInteraction() : currentPointerInteraction(dt: dt)
+        let isActivelyDriven = isMenuOpen || !snap.isSilent || forceFadeOut || pointer.active || pendingPourStyle != nil || simulation.visibility < 0.995 || simulation.hasActiveMotion
+        let dockFrame = dockFrameNow
         let needsStaticRedraw = !lastIdleWasVisible
             || lastIdleFrame != dockFrame
             || lastIdleStyle != displayedStyle
@@ -543,6 +613,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 visibility: CGFloat(simulation.visibility),
                 enabled: true
             )
+            if isMenuOpen {
+                menuOverlay.updatePreviewFrame(
+                    frontHeights: simulation.frontHeights,
+                    backHeights: simulation.backHeights,
+                    foam: simulation.foam,
+                    particles: simulation.particles,
+                    sandGrains: simulation.sandGrains,
+                    pianoKeys: simulation.pianoKeys,
+                    pour: simulation.pourSnapshot,
+                    visualConfig: visualConfigLoader.current,
+                    style: displayedStyle,
+                    opacity: CGFloat(settings.opacity),
+                    visibility: CGFloat(simulation.visibility)
+                )
+            }
             lastIdleWasVisible = true
             lastIdleFrame = dockFrame
             lastIdleStyle = displayedStyle

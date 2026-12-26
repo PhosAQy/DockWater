@@ -93,7 +93,7 @@ struct ControlPopoverView: View {
                             Text("钢琴")
                                 .font(.system(size: 12, weight: pianoSelected ? .semibold : .regular))
                                 .foregroundStyle(pianoSelected ? .primary : .secondary)
-                            Text("88 键实音点亮")
+                            Text(settings.pianoMode == .rhythm ? "88 键频谱律动" : "88 键实音点亮")
                                 .font(.system(size: 9.5))
                                 .foregroundStyle(.tertiary)
                         }
@@ -112,6 +112,26 @@ struct ControlPopoverView: View {
                     )
                 }
                 .buttonStyle(.plain)
+
+                if pianoSelected {
+                    HStack(spacing: 8) {
+                        Picker("", selection: $settings.pianoMode) {
+                            ForEach(PianoMode.allCases) { m in
+                                Text(m.displayName).tag(m)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .controlSize(.small)
+
+                        Toggle("去人声", isOn: $settings.pianoVocalCut)
+                            .toggleStyle(.switch)
+                            .controlSize(.mini)
+                            .font(.system(size: 10.5))
+                            .help("自适应 Mid/Side 立体声去人声（单声道或纯钢琴自动保留原信号）")
+                    }
+                    .padding(.horizontal, 2)
+                }
             }
 
             Divider()

@@ -397,7 +397,7 @@ final class WaterSimulation {
         )
 
         if style == .piano {
-            stepPiano(audio: audio, pourT: isPouring ? pourT : nil, dtScale: dtScale)
+            stepPiano(audio: audio, pourT: isPouring ? pourT : nil, pianoMode: settings.pianoMode, dtScale: dtScale)
             pourSnapshot = PourSnapshot()
             return
         }
@@ -410,7 +410,7 @@ final class WaterSimulation {
         updatePourSnapshot(isPouring: isPouring, pourT: pourT)
     }
 
-    private func stepPiano(audio: AudioSnapshot, pourT: Float?, dtScale: Float) {
+    private func stepPiano(audio: AudioSnapshot, pourT: Float?, pianoMode: PianoMode, dtScale: Float) {
         if pianoKeys.count != 88 {
             pianoKeys = [Float](repeating: 0, count: 88)
         }
@@ -430,7 +430,7 @@ final class WaterSimulation {
             if target > pianoKeys[k] {
                 pianoKeys[k] = target // Zero extra attack lag on piano strikes
             } else {
-                pianoKeys[k] += (target - pianoKeys[k]) * min(1.0, 0.45 * dtScale)
+                pianoKeys[k] += (target - pianoKeys[k]) * min(1.0, (pianoMode == .rhythm ? 0.34 : 0.45) * dtScale)
             }
             if pianoKeys[k] < 0.004 && target == 0 {
                 pianoKeys[k] = 0
@@ -439,9 +439,8 @@ final class WaterSimulation {
             }
         }
 
-        // Strict <= 10 voices; allow side-by-side neighbors only when BOTH notes are genuinely prominent
-        // (suppress weaker bleed/overtone neighbors within 1-2 semitones).
-        if pourT == nil && nonzeroCount > 0 {
+        // Strict <= 10 voices & bleed filter only in `.transcription` mode; `.rhythm` lets all 88 keys breathe continuously.
+        if pianoMode == .transcription && pourT == nil && nonzeroCount > 0 {
             let maxVoices = 10
             func bleedRatio(_ dist: Int) -> Float { dist == 1 ? 0.74 : 0.60 }
             var pressed: [(index: Int, value: Float)] = []

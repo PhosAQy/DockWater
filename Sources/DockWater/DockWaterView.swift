@@ -6,6 +6,8 @@ final class DockWaterView: NSView {
     private var cachedSandIsDark: Bool?
 
     var cornerRadius: CGFloat = 22.0
+    /// True for the behind-Dock window whose frame includes AXList's top overhang; false inside the trimmed menu preview.
+    var trimTopOverhang: Bool = true
     var opacityScale: CGFloat = 0.72
     var visibility: CGFloat = 0.0
     var frontHeights: [Float] = []
@@ -682,10 +684,14 @@ final class DockWaterView: NSView {
         // Trim only the top AXList overhang vs visibleFrame.minY (e.g. 4pt on macOS 27) so the keyboard
         // top sits flush inside the visible Dock glass capsule.
         let screenOverhang: CGFloat
-        if let win = window, let vis = win.screen?.visibleFrame {
-            screenOverhang = min(12.0, max(4.0, win.frame.maxY - vis.minY))
+        if trimTopOverhang {
+            if let win = window, let vis = win.screen?.visibleFrame {
+                screenOverhang = min(12.0, max(4.0, win.frame.maxY - vis.minY))
+            } else {
+                screenOverhang = 4.0
+            }
         } else {
-            screenOverhang = 4.0
+            screenOverhang = 0.0
         }
         let bodyRect = CGRect(x: 0, y: 0, width: bounds.width, height: max(24, bounds.height - screenOverhang))
         let bodyRadius = min(radius, bodyRect.height * 0.5)
@@ -752,7 +758,7 @@ final class DockWaterView: NSView {
             }
 
             let level = k < pianoKeys.count ? CGFloat(max(0, min(1, pianoKeys[k]))) : 0
-            if level > 0.02 {
+            if level > 0.04 {
                 let minX = whiteIndex == 0 ? 0.0 : (ox + CGFloat(whiteIndex) * whiteW + keyGap * 0.5)
                 let maxX = whiteIndex == whiteCount - 1 ? bodyRect.width : (ox + CGFloat(whiteIndex + 1) * whiteW - keyGap * 0.5)
                 let pressInset: CGFloat = level * 0.9
@@ -762,7 +768,7 @@ final class DockWaterView: NSView {
 
                 ctx.saveGState()
                 ctx.clip(to: activeRect)
-                let glowAlpha = min(1.0, (0.55 + 0.45 * level) * alpha)
+                let glowAlpha = min(1.0, pow(level, 0.82) * alpha)
                 let glowColors: [CGColor] = [
                     NSColor(displayP3Red: 1.00, green: 0.56, blue: 0.04, alpha: glowAlpha).cgColor,
                     NSColor(displayP3Red: 1.00, green: 0.80, blue: 0.24, alpha: glowAlpha).cgColor
@@ -827,12 +833,14 @@ final class DockWaterView: NSView {
                 )
             }
 
-            if level > 0.02 {
+            if level > 0.04 {
+                let topGlow = min(1.0, level * 0.78 * alpha)
+                let botGlow = min(1.0, pow(level, 0.82) * alpha)
                 if let bg = CGGradient(
                     colorsSpace: colorSpace,
                     colors: [
-                        NSColor(displayP3Red: 0.98, green: 0.54, blue: 0.04, alpha: (0.45 + 0.30 * level) * alpha).cgColor,
-                        NSColor(displayP3Red: 1.00, green: 0.82, blue: 0.26, alpha: min(1.0, (0.72 + 0.28 * level) * alpha)).cgColor
+                        NSColor(displayP3Red: 0.98, green: 0.54, blue: 0.04, alpha: topGlow).cgColor,
+                        NSColor(displayP3Red: 1.00, green: 0.82, blue: 0.26, alpha: botGlow).cgColor
                     ] as CFArray,
                     locations: [0.0, 1.0]
                 ) {

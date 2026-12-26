@@ -70,6 +70,8 @@ final class AudioTapEngine {
 
     /// Enabled only while `.piano` style is active so fluid modes pay zero extra CPU.
     var enablePianoAnalysis: Bool = false
+    var pianoMode: PianoMode = .transcription
+    var pianoVocalCut: Bool = true
 
     private let stateQueue = DispatchQueue(label: "local.phosa.DockWater.audioTap")
     private var tapID: AudioObjectID = AudioObjectID(kAudioObjectUnknown)
@@ -125,6 +127,7 @@ final class AudioTapEngine {
         Float(pow(2.0, Double(b - 3) / 12.0 * 0.16)) // Gentle +0.96 dB/oct physical compensation (applied AFTER harmonic subtraction)
     }
     private var pianoMono = [Float](repeating: 0, count: 16384)
+    private var pianoSide = [Float](repeating: 0, count: 16384)
     private var pianoDecim = [Float](repeating: 0, count: 2048)
     private var pianoRaw = [Float](repeating: 0, count: 94)
     private var pianoResidual = [Float](repeating: 0, count: 94)
@@ -522,7 +525,10 @@ final class AudioTapEngine {
                 let pStart = (writeIndex - Self.pianoRingSize + cap) % cap
                 for i in 0..<Self.pianoRingSize {
                     let idx = (pStart + i) % cap
-                    pianoMono[i] = 0.5 * (ringL[idx] + ringR[idx])
+                    let l = ringL[idx]
+                    let r = ringR[idx]
+                    pianoMono[i] = 0.5 * (l + r)
+                    pianoSide[i] = 0.5 * (l - r)
                 }
             }
         }
@@ -606,7 +612,11 @@ final class AudioTapEngine {
         agitationR += (agTargetR - agitationR) * (agTargetR > agitationR ? 0.52 : 0.14)
 
         if wantPiano {
-            computePianoKeys(normDiv: normDiv, isSilent: isFrameSilent, dt: dt)
+            if pianoMode == .rhythm {
+                computePianoRhythm(isSilent: isFrameSilent, dt: dt)
+            } else {
+                computePianoKeys(normDiv: normDiv, isSilent: isFrameSilent, dt: dt)
+            }
         }
 
         return AudioSnapshot(
@@ -641,6 +651,85 @@ final class AudioTapEngine {
         }
         hannCache[n] = w
         return w
+    }
+
+    /// Beat-locked continuous 88-key spectrum visualizer designed for vocal + drum + backing mixed songs.
+    /// Uses stereo width (Mid/Side) to accentuate accompaniment when `pianoVocalCut` is enabled, with crisp <18ms attack.
+    private func computePianoRhythm(isSilent: Bool, dt: Float) {
+        let clampedDT = min(0.08, max(1.0 / 240.0, dt))
+        if isSilent {
+            let decay = exp(-clampedDT / 0.14)
+            for k in 0..<Self.pianoKeyCount {
+                smoothPianoKeys[k] *= decay
+                if smoothPianoKeys[k] < 0.004 { smoothPianoKeys[k] = 0 }
+            }
+            return
+        }
+
+        // Gentle stereo-side boost in mid/high band when track has real stereo width (attenuates dead-center vocals).
+        var sideWeight: Float = 0.0
+        if pianoVocalCut {
+            let tailStart = Self.pianoRingSize - 4096
+            var midRMS: Float = 0
+            var sideRMS: Float = 0
+            pianoMono.withUnsafeBufferPointer { mp in
+                vDSP_rmsqv(mp.baseAddress! + tailStart, 1, &midRMS, 4096)
+            }
+            pianoSide.withUnsafeBufferPointer { sp in
+                vDSP_rmsqv(sp.baseAddress! + tailStart, 1, &sideRMS, 4096)
+            }
+            let width = sideRMS / max(1e-5, midRMS)
+            if width > 0.14 {
+                sideWeight = min(0.55, (width - 0.14) / 0.40 * 0.55)
+            }
+        }
+
+        let bCount = Self.bandCount
+        let attack = 1.0 - exp(-clampedDT / 0.014)
+        let release = 1.0 - exp(-clampedDT / 0.095)
+
+        // First compute raw stereo/side-weighted profile and global mean so loud flat mixes never light all 88 keys.
+        var rawProfile = [Float](repeating: 0, count: Self.pianoKeyCount)
+        var meanSum: Float = 0
+        for k in 0..<Self.pianoKeyCount {
+            let u = Float(k) / Float(Self.pianoKeyCount - 1)
+            let fIdx = u * Float(bCount - 1)
+            let i0 = max(0, min(bCount - 1, Int(floor(fIdx))))
+            let i1 = min(bCount - 1, i0 + 1)
+            let frac = fIdx - Float(i0)
+            let lVal = smoothBandsL[i0] * (1.0 - frac) + smoothBandsL[i1] * frac
+            let rVal = smoothBandsR[i0] * (1.0 - frac) + smoothBandsR[i1] * frac
+            let merged = 0.5 * (lVal + rVal)
+            let stereoDiff = abs(lVal - rVal)
+            let raw: Float
+            if k >= 24 && sideWeight > 0.02 {
+                raw = min(1.0, merged * (1.0 - sideWeight * 0.65) + stereoDiff * (1.6 * sideWeight))
+            } else {
+                raw = merged
+            }
+            rawProfile[k] = raw
+            meanSum += raw
+        }
+        let meanVal = meanSum / Float(Self.pianoKeyCount)
+        let normDenom = max(0.24, 1.0 - meanVal * 0.72)
+
+        // Subtract baseline loudness + apply sharp local peak contrast so glowing rhythmic crests pop cleanly on white ivory.
+        for k in 0..<Self.pianoKeyCount {
+            let raw = rawProfile[k]
+            let prev = k > 0 ? rawProfile[k - 1] : raw
+            let next = k < Self.pianoKeyCount - 1 ? rawProfile[k + 1] : raw
+            let localAvg = 0.5 * (prev + next)
+            let lifted = max(0, (raw - meanVal * 0.72) / normDenom)
+            let ridge = max(0, raw - localAvg * 0.85) * 3.0
+            let combined = max(0, min(1.0, lifted * 0.75 + ridge * 0.25))
+            let gated = max(0, (combined - 0.16) / 0.84)
+            let shaped = pow(gated, 1.75)
+            let a = shaped > smoothPianoKeys[k] ? attack : release
+            smoothPianoKeys[k] += (shaped - smoothPianoKeys[k]) * a
+            if smoothPianoKeys[k] < 0.008 && shaped == 0 {
+                smoothPianoKeys[k] = 0
+            }
+        }
     }
 
     /// Dual-rate right-skewed Goertzel resonator bank tuned precisely to the 88 piano pitches
@@ -682,6 +771,27 @@ final class AudioTapEngine {
         }
 
         let bassSplit = 36 // Left hand / bass: A0..G#3 (27.5–208 Hz); right hand / melody & treble: A3..C8 (220–4186 Hz)
+        // Adaptive Mid/Side stereo vocal attenuation: only active above 220 Hz when track is truly stereo.
+        // Mono or narrow solo piano recordings automatically stay 100% on `pianoMono`.
+        var sideMix: Float = 0.0
+        var sideGain: Float = 1.0
+        if pianoVocalCut {
+            let tailStart = Self.pianoRingSize - 4096
+            var midRMS: Float = 0
+            var sideRMS: Float = 0
+            pianoMono.withUnsafeBufferPointer { mp in
+                vDSP_rmsqv(mp.baseAddress! + tailStart, 1, &midRMS, 4096)
+            }
+            pianoSide.withUnsafeBufferPointer { sp in
+                vDSP_rmsqv(sp.baseAddress! + tailStart, 1, &sideRMS, 4096)
+            }
+            let width = sideRMS / max(1e-5, midRMS)
+            if width > 0.14 {
+                sideMix = min(0.85, (width - 0.14) / 0.36 * 0.85)
+                sideGain = min(3.2, midRMS / max(1e-4, sideRMS))
+            }
+        }
+
         let guardBins = Self.pianoGuardBins
         let minTrebleWin = max(480, Int(round(0.012 * Double(fullSR)))) // >=12ms physically separates 3–5ms hammer clicks from tones
         for b in 0..<Self.pianoTotalBins {
@@ -707,16 +817,31 @@ final class AudioTapEngine {
                     q2 = q1
                     q1 = q0
                 }
+                let power = max(0, q1 * q1 + q2 * q2 - q1 * q2 * coeff)
+                pianoRaw[b] = sqrt(power) / max(1.0, Float(winLen) * 0.25)
             } else {
                 for i in 0..<winLen {
                     q0 = coeff * q1 - q2 + pianoMono[start + i] * w[i]
                     q2 = q1
                     q1 = q0
                 }
+                let midMag = sqrt(max(0, q1 * q1 + q2 * q2 - q1 * q2 * coeff)) / max(1.0, Float(winLen) * 0.25)
+                if sideMix > 0.04 {
+                    var sq0: Float = 0
+                    var sq1: Float = 0
+                    var sq2: Float = 0
+                    for i in 0..<winLen {
+                        sq0 = coeff * sq1 - sq2 + pianoSide[start + i] * w[i]
+                        sq2 = sq1
+                        sq1 = sq0
+                    }
+                    let sideMag = (sqrt(max(0, sq1 * sq1 + sq2 * sq2 - sq1 * sq2 * coeff)) / max(1.0, Float(winLen) * 0.25)) * sideGain
+                    // Magnitude-space blend avoids phase cancellation bias toward L or R ear.
+                    pianoRaw[b] = midMag * (1.0 - sideMix) + sideMag * sideMix
+                } else {
+                    pianoRaw[b] = midMag
+                }
             }
-            let power = max(0, q1 * q1 + q2 * q2 - q1 * q2 * coeff)
-            // Pure un-tilted physical amplitude (no +16 dB noise ramp before harmonic subtraction).
-            pianoRaw[b] = sqrt(power) / max(1.0, Float(winLen) * 0.25)
         }
 
         // Iterative Klapuri-style harmonic comb subtraction in true UN-TILTED physical amplitude space:

@@ -31,6 +31,20 @@ enum VisualStyle: String, CaseIterable, Identifiable {
     }
 }
 
+enum PianoMode: String, CaseIterable, Identifiable {
+    case transcription
+    case rhythm
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .transcription: return "实音"
+        case .rhythm: return "律动"
+        }
+    }
+}
+
 final class SettingsStore: ObservableObject {
     static let shared = SettingsStore()
 
@@ -91,6 +105,15 @@ final class SettingsStore: ObservableObject {
         didSet { defaults.set(cornerRadius, forKey: "cornerRadius") }
     }
 
+    @Published var pianoMode: PianoMode {
+        didSet { defaults.set(pianoMode.rawValue, forKey: "pianoMode") }
+    }
+
+    /// Adaptive Mid/Side center-vocal attenuation for stereo mixed songs in piano mode.
+    @Published var pianoVocalCut: Bool {
+        didSet { defaults.set(pianoVocalCut, forKey: "pianoVocalCut") }
+    }
+
     private init() {
         defaults.register(defaults: [
             "isEnabled": true,
@@ -104,7 +127,9 @@ final class SettingsStore: ObservableObject {
             "widthAdjust": 0.0,
             "heightAdjust": 0.0,
             "yOffsetAdjust": 0.0,
-            "cornerRadius": 22.0
+            "cornerRadius": 22.0,
+            "pianoMode": PianoMode.transcription.rawValue,
+            "pianoVocalCut": true
         ])
 
         isEnabled = defaults.bool(forKey: "isEnabled")
@@ -119,6 +144,8 @@ final class SettingsStore: ObservableObject {
         heightAdjust = defaults.double(forKey: "heightAdjust")
         yOffsetAdjust = defaults.double(forKey: "yOffsetAdjust")
         cornerRadius = defaults.double(forKey: "cornerRadius")
+        pianoMode = PianoMode(rawValue: defaults.string(forKey: "pianoMode") ?? "") ?? .transcription
+        pianoVocalCut = defaults.bool(forKey: "pianoVocalCut")
     }
 
     func resetCalibration() {
