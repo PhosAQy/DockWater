@@ -13,6 +13,7 @@ final class DockWaterView: NSView {
     var foam: [Float] = []
     var particles: [WaterParticle] = []
     var sandGrains: [SandGrain] = []
+    var pianoKeys: [Float] = []
     var pour: PourSnapshot = PourSnapshot()
     var visualConfig: VisualConfig = .default
     var style: VisualStyle = .clearWater
@@ -30,7 +31,10 @@ final class DockWaterView: NSView {
         ctx.clear(bounds)
 
         let alpha = max(0, min(1, opacityScale * visibility))
-        guard alpha > 0.005, frontHeights.count >= 2, backHeights.count >= 2 else { return }
+        guard alpha > 0.005 else { return }
+        if style != .piano {
+            guard frontHeights.count >= 2, backHeights.count >= 2 else { return }
+        }
 
         let radius = min(cornerRadius, min(bounds.width, bounds.height) * 0.5)
         let clipPath = CGPath(
@@ -69,9 +73,11 @@ final class DockWaterView: NSView {
             drawHoney(ctx: ctx, alpha: frost ? min(1.0, alpha * 1.18) : alpha, isDark: isDark, frostBoost: frost)
         case .dune:
             drawDune(ctx: ctx, alpha: frost ? min(1.0, alpha * 1.18) : alpha, isDark: isDark, frostBoost: frost)
+        case .piano:
+            drawPiano(ctx: ctx, alpha: min(1.0, alpha * (frost ? 1.44 : 1.38)), isDark: isDark)
         }
 
-        if pour.active {
+        if style != .piano && pour.active {
             let pourBoost: CGFloat = style == .ocean ? (frost ? 1.44 : 1.32) : (frost ? 1.22 : 1.0)
             drawPourStream(ctx: ctx, alpha: min(1.0, alpha * pourBoost), isDark: isDark)
         }
@@ -665,6 +671,188 @@ final class DockWaterView: NSView {
             ctx.setFillColor(col.cgColor)
             ctx.fillPath()
         }
+    }
+
+    // MARK: - 88-Key Minimalist Piano (A0..C8, 52 white + 36 black, warm non-neon glow)
+
+    private static let blackKeyPitchClasses: Set<Int> = [1, 3, 6, 8, 10]
+
+    private func drawPiano(ctx: CGContext, alpha: CGFloat, isDark: Bool) {
+        let radius = min(cornerRadius, min(bounds.width, bounds.height) * 0.5)
+        // Trim only the top AXList overhang vs visibleFrame.minY (e.g. 4pt on macOS 27) so the keyboard
+        // top sits flush inside the visible Dock glass capsule.
+        let screenOverhang: CGFloat
+        if let win = window, let vis = win.screen?.visibleFrame {
+            screenOverhang = min(12.0, max(4.0, win.frame.maxY - vis.minY))
+        } else {
+            screenOverhang = 4.0
+        }
+        let bodyRect = CGRect(x: 0, y: 0, width: bounds.width, height: max(24, bounds.height - screenOverhang))
+        let bodyRadius = min(radius, bodyRect.height * 0.5)
+        let bodyPath = CGPath(roundedRect: bodyRect, cornerWidth: bodyRadius, cornerHeight: bodyRadius, transform: nil)
+
+        // Resting alabaster / ivory gradient (used seamlessly across full capsule including rounded left/right ends).
+        let topWhite: CGFloat = isDark ? 0.72 : 0.88
+        let botWhite: CGFloat = isDark ? 0.84 : 0.96
+        let restAlphaTop: CGFloat = (isDark ? 0.34 : 0.56) * alpha
+        let restAlphaBot: CGFloat = (isDark ? 0.48 : 0.74) * alpha
+
+        ctx.saveGState()
+        ctx.addPath(bodyPath)
+        ctx.clip()
+
+        // Fill entire rounded capsule end-to-end with the same resting ivory white so zero bubbles appear on sides.
+        if let baseGrad = CGGradient(
+            colorsSpace: colorSpace,
+            colors: [
+                NSColor(displayP3Red: topWhite, green: topWhite, blue: min(1, topWhite + 0.02), alpha: restAlphaTop).cgColor,
+                NSColor(displayP3Red: botWhite, green: botWhite, blue: min(1, botWhite + 0.01), alpha: restAlphaBot).cgColor
+            ] as CFArray,
+            locations: [0.0, 1.0]
+        ) {
+            ctx.drawLinearGradient(
+                baseGrad,
+                start: CGPoint(x: bodyRect.midX, y: bodyRect.maxY),
+                end: CGPoint(x: bodyRect.midX, y: bodyRect.minY),
+                options: []
+            )
+        }
+
+        // Keep all 88 active keys intact inside the rounded caps; the outermost white keys (A0 and C8)
+        // seamlessly extend all the way into the left/right rounded ends with no outer divider lines.
+        let sidePad: CGFloat = max(14.0, bodyRadius * 0.72)
+        let w = max(120, bodyRect.width - sidePad * 2.0)
+        let h = bodyRect.height
+        let ox = sidePad
+        let oy = bodyRect.minY
+        let whiteCount = 52
+        let whiteW = w / CGFloat(whiteCount)
+        let keyGap: CGFloat = 0.85
+        let blackW = whiteW * 0.62
+        let blackH = h * 0.58
+
+        var whiteIndex = 0
+        var blackSpecs: [(keyIdx: Int, x: CGFloat)] = []
+        blackSpecs.reserveCapacity(36)
+
+        // Subtle inner key divider lines separating the 52 white keys (no outer edge lines at 0 / whiteCount).
+        ctx.setFillColor(NSColor(calibratedWhite: isDark ? 0.08 : 0.25, alpha: (isDark ? 0.34 : 0.20) * alpha).cgColor)
+        for i in 1..<whiteCount {
+            let lineX = ox + CGFloat(i) * whiteW - keyGap * 0.5
+            ctx.fill(CGRect(x: lineX, y: oy, width: keyGap, height: h))
+        }
+
+        // 1. Draw pressed glows & depression shadows on active white keys (resting keys already seamless ivory).
+        for k in 0..<88 {
+            let midi = 21 + k
+            let pc = midi % 12
+            if Self.blackKeyPitchClasses.contains(pc) {
+                blackSpecs.append((keyIdx: k, x: ox + CGFloat(whiteIndex) * whiteW - blackW * 0.5))
+                continue
+            }
+
+            let level = k < pianoKeys.count ? CGFloat(max(0, min(1, pianoKeys[k]))) : 0
+            if level > 0.02 {
+                let minX = whiteIndex == 0 ? 0.0 : (ox + CGFloat(whiteIndex) * whiteW + keyGap * 0.5)
+                let maxX = whiteIndex == whiteCount - 1 ? bodyRect.width : (ox + CGFloat(whiteIndex + 1) * whiteW - keyGap * 0.5)
+                let pressInset: CGFloat = level * 0.9
+                let leftInset: CGFloat = whiteIndex == 0 ? 0.0 : pressInset
+                let rightInset: CGFloat = whiteIndex == whiteCount - 1 ? 0.0 : pressInset
+                let activeRect = CGRect(x: minX + leftInset, y: oy, width: max(1, (maxX - minX) - leftInset - rightInset), height: h)
+
+                ctx.saveGState()
+                ctx.clip(to: activeRect)
+                let glowAlpha = min(1.0, (0.55 + 0.45 * level) * alpha)
+                let glowColors: [CGColor] = [
+                    NSColor(displayP3Red: 1.00, green: 0.56, blue: 0.04, alpha: glowAlpha).cgColor,
+                    NSColor(displayP3Red: 1.00, green: 0.80, blue: 0.24, alpha: glowAlpha).cgColor
+                ]
+                if let g = CGGradient(colorsSpace: colorSpace, colors: glowColors as CFArray, locations: [0.0, 1.0]) {
+                    ctx.drawLinearGradient(
+                        g,
+                        start: CGPoint(x: activeRect.midX, y: activeRect.maxY),
+                        end: CGPoint(x: activeRect.midX, y: activeRect.minY),
+                        options: []
+                    )
+                }
+                let shadowH = min(20.0, h * 0.30)
+                if let sg = CGGradient(
+                    colorsSpace: colorSpace,
+                    colors: [
+                        NSColor(calibratedWhite: 0.0, alpha: 0.52 * level * alpha).cgColor,
+                        NSColor(calibratedWhite: 0.0, alpha: 0.0).cgColor
+                    ] as CFArray,
+                    locations: [0.0, 1.0]
+                ) {
+                    ctx.drawLinearGradient(
+                        sg,
+                        start: CGPoint(x: activeRect.midX, y: activeRect.maxY),
+                        end: CGPoint(x: activeRect.midX, y: activeRect.maxY - shadowH),
+                        options: []
+                    )
+                }
+                ctx.setFillColor(NSColor(displayP3Red: 1.00, green: 0.94, blue: 0.68, alpha: min(1.0, 0.96 * level * alpha)).cgColor)
+                ctx.fill(CGRect(x: activeRect.minX, y: oy, width: activeRect.width, height: 3.2 + level * 4.0))
+                ctx.restoreGState()
+            }
+
+            whiteIndex += 1
+        }
+
+        // 2. Draw all 36 matte ebony black keys hanging cleanly from the top edge
+        let bRadius: CGFloat = min(3.0, blackW * 0.28)
+        let innerTop = oy + h
+        for spec in blackSpecs {
+            let level = spec.keyIdx < pianoKeys.count ? CGFloat(max(0, min(1, pianoKeys[spec.keyIdx]))) : 0
+            let bRect = CGRect(x: spec.x, y: innerTop - blackH, width: blackW, height: blackH + bRadius)
+            let bPath = CGPath(roundedRect: bRect, cornerWidth: bRadius, cornerHeight: bRadius, transform: nil)
+
+            ctx.saveGState()
+            ctx.addPath(bPath)
+            ctx.clip()
+
+            if let eg = CGGradient(
+                colorsSpace: colorSpace,
+                colors: [
+                    NSColor(displayP3Red: 0.14, green: 0.14, blue: 0.16, alpha: 0.95 * alpha).cgColor,
+                    NSColor(displayP3Red: 0.05, green: 0.05, blue: 0.07, alpha: 0.97 * alpha).cgColor
+                ] as CFArray,
+                locations: [0.0, 1.0]
+            ) {
+                ctx.drawLinearGradient(
+                    eg,
+                    start: CGPoint(x: bRect.midX, y: innerTop),
+                    end: CGPoint(x: bRect.midX, y: innerTop - blackH),
+                    options: []
+                )
+            }
+
+            if level > 0.02 {
+                if let bg = CGGradient(
+                    colorsSpace: colorSpace,
+                    colors: [
+                        NSColor(displayP3Red: 0.98, green: 0.54, blue: 0.04, alpha: (0.45 + 0.30 * level) * alpha).cgColor,
+                        NSColor(displayP3Red: 1.00, green: 0.82, blue: 0.26, alpha: min(1.0, (0.72 + 0.28 * level) * alpha)).cgColor
+                    ] as CFArray,
+                    locations: [0.0, 1.0]
+                ) {
+                    ctx.drawLinearGradient(
+                        bg,
+                        start: CGPoint(x: bRect.midX, y: innerTop),
+                        end: CGPoint(x: bRect.midX, y: innerTop - blackH),
+                        options: []
+                    )
+                }
+                ctx.setFillColor(NSColor(displayP3Red: 1.00, green: 0.94, blue: 0.68, alpha: min(1.0, 0.98 * level * alpha)).cgColor)
+                ctx.fill(CGRect(x: bRect.minX + 0.8, y: innerTop - blackH, width: max(1, bRect.width - 1.6), height: 2.8 + level * 2.4))
+            } else {
+                ctx.setFillColor(NSColor(calibratedWhite: 1.0, alpha: 0.14 * alpha).cgColor)
+                ctx.fill(CGRect(x: bRect.minX + 1.2, y: innerTop - blackH + 1.5, width: max(1, bRect.width - 2.4), height: 1.2))
+            }
+            ctx.restoreGState()
+        }
+
+        ctx.restoreGState()
     }
 
     private func drawVerticalGradient(ctx: CGContext, colors: [CGColor], locations: [CGFloat]? = nil) {

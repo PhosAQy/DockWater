@@ -36,14 +36,15 @@ struct ControlPopoverView: View {
 
             Divider()
 
-            // Style selector (2x2 compact swatch grid)
+            // Style selector (2x2 fluids/sand + full-width 88-key piano card)
             VStack(alignment: .leading, spacing: 7) {
                 Text("样式")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
 
+                let gridStyles: [VisualStyle] = [.clearWater, .ocean, .honey, .dune]
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                    ForEach(VisualStyle.allCases) { style in
+                    ForEach(gridStyles) { style in
                         let isSelected = (settings.selectedStyle == style)
                         let tint: Color = {
                             switch style {
@@ -51,6 +52,7 @@ struct ControlPopoverView: View {
                             case .ocean: return Color(red: 0.08, green: 0.52, blue: 0.96)
                             case .honey: return Color(red: 0.90, green: 0.66, blue: 0.12)
                             case .dune: return Color(red: 0.74, green: 0.58, blue: 0.40)
+                            case .piano: return Color(red: 0.88, green: 0.64, blue: 0.22)
                             }
                         }()
                         Button {
@@ -78,6 +80,38 @@ struct ControlPopoverView: View {
                         .buttonStyle(.plain)
                     }
                 }
+
+                // Full-width 88-key Piano card
+                let pianoSelected = (settings.selectedStyle == .piano)
+                let pianoTint = Color(red: 0.88, green: 0.64, blue: 0.22)
+                Button {
+                    settings.selectedStyle = .piano
+                } label: {
+                    HStack(spacing: 10) {
+                        MiniPianoSwatch(selected: pianoSelected, accent: pianoTint)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("钢琴")
+                                .font(.system(size: 12, weight: pianoSelected ? .semibold : .regular))
+                                .foregroundStyle(pianoSelected ? .primary : .secondary)
+                            Text("88 键实音点亮")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(pianoSelected ? pianoTint.opacity(0.16) : Color.secondary.opacity(0.06))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(pianoSelected ? pianoTint.opacity(0.58) : Color.secondary.opacity(0.14), lineWidth: pianoSelected ? 1.2 : 0.7)
+                    )
+                }
+                .buttonStyle(.plain)
             }
 
             Divider()
@@ -133,6 +167,38 @@ final class AppStatusModel: ObservableObject {
     @Published var audioStatus: AudioTapStatus = .idle
     @Published var trackingState: DockTrackingState = .needsPermission
     @Published var dockSizeText: String = "—"
+}
+
+private struct MiniPianoSwatch: View {
+    let selected: Bool
+    let accent: Color
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            HStack(spacing: 1) {
+                ForEach(0..<5, id: \.self) { i in
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(i == 2 && selected ? accent.opacity(0.85) : Color.primary.opacity(selected ? 0.78 : 0.42))
+                        .frame(width: 6, height: 18)
+                }
+            }
+            HStack(spacing: 3.2) {
+                RoundedRectangle(cornerRadius: 1, style: .continuous)
+                    .fill(Color.black.opacity(0.85))
+                    .frame(width: 3.8, height: 10.5)
+                RoundedRectangle(cornerRadius: 1, style: .continuous)
+                    .fill(Color.black.opacity(0.85))
+                    .frame(width: 3.8, height: 10.5)
+                Spacer().frame(width: 3.8)
+                RoundedRectangle(cornerRadius: 1, style: .continuous)
+                    .fill(Color.black.opacity(0.85))
+                    .frame(width: 3.8, height: 10.5)
+            }
+            .padding(.leading, 4.2)
+        }
+        .frame(width: 34, height: 18)
+        .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+    }
 }
 
 final class StatusBarController: NSObject, NSWindowDelegate {

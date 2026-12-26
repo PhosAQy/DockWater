@@ -6,6 +6,7 @@ enum VisualStyle: String, CaseIterable, Identifiable {
     case ocean
     case honey
     case dune
+    case piano
 
     var id: String { rawValue }
 
@@ -15,6 +16,7 @@ enum VisualStyle: String, CaseIterable, Identifiable {
         case .ocean: return "海浪"
         case .honey: return "蜂蜜"
         case .dune: return "流沙"
+        case .piano: return "钢琴"
         }
     }
 
@@ -24,6 +26,7 @@ enum VisualStyle: String, CaseIterable, Identifiable {
         case .ocean: return "water.waves"
         case .honey: return "drop.fill"
         case .dune: return "mountain.2.fill"
+        case .piano: return "pianokeys"
         }
     }
 }

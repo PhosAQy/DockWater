@@ -68,6 +68,7 @@ final class DockWaterWindowController {
         foam: [Float],
         particles: [WaterParticle],
         sandGrains: [SandGrain],
+        pianoKeys: [Float] = [],
         pour: PourSnapshot = PourSnapshot(),
         visualConfig: VisualConfig,
         style: VisualStyle,
@@ -93,6 +94,7 @@ final class DockWaterWindowController {
         waterView.foam = foam
         waterView.particles = particles
         waterView.sandGrains = sandGrains
+        waterView.pianoKeys = pianoKeys
         waterView.pour = pour
         waterView.visualConfig = visualConfig
         waterView.style = style

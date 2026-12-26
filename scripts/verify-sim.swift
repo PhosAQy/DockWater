@@ -101,6 +101,83 @@ enum VerifySim {
         assert(maxRight > 0.18, "Bass ripple did not visibly travel across Dock: maxRight=\(maxRight)")
         print("OK [bass-ripple] right-side peak = \(String(format: "%.3f", maxRight))")
 
+        // 5. Piano glissando enters cleanly & lights exact pressed keys.
+        let sPiano = WaterSimulation()
+        var chord = [Float](repeating: 0, count: 88)
+        chord[39] = 0.92 // C4
+        chord[43] = 0.85 // E4
+        chord[46] = 0.80 // G4
+        let pianoSnap = AudioSnapshot(
+            energyL: 0.6, energyR: 0.6, holdL: 0.6, holdR: 0.6,
+            agitationL: 0.3, agitationR: 0.3, peak: 0.9, rawRMS: 0.5,
+            bandsL: [Float](repeating: 0, count: 96),
+            bandsR: [Float](repeating: 0, count: 96),
+            isSilent: false,
+            pianoKeys: chord
+        )
+        for _ in 0..<20 { sPiano.step(audio: pianoSnap, settings: settings, config: cfg, style: .piano, dt: dt) }
+        assert(sPiano.pianoKeys[39] > 0.7 && sPiano.pianoKeys[40] < 0.05, "Piano key isolation failed: C4=\(sPiano.pianoKeys[39]) C#4=\(sPiano.pianoKeys[40])")
+        print("OK [piano] C4=\(String(format: "%.3f", sPiano.pianoKeys[39])) C#4=\(String(format: "%.3f", sPiano.pianoKeys[40]))")
+
+        // 6. Strict <= 10 voice cap + smart neighbor bleed filter (allow real loud clusters, drop weak bleed).
+        let sVoice = WaterSimulation()
+        var bleed = [Float](repeating: 0, count: 88)
+        bleed[39] = 0.92 // C4 (loud fundamental)
+        bleed[40] = 0.42 // C#4 (weak bleed: 0.42/0.92 = 0.46 < 0.74 -> drop)
+        bleed[41] = 0.48 // D4  (weak neighbor: 0.48/0.92 = 0.52 < 0.60 -> drop)
+        bleed[43] = 0.88 // E4  (real chord tone)
+        bleed[46] = 0.85 // G4  (real chord tone)
+        let bleedSnap = AudioSnapshot(
+            energyL: 0.6, energyR: 0.6, holdL: 0.6, holdR: 0.6,
+            agitationL: 0.3, agitationR: 0.3, peak: 0.9, rawRMS: 0.5,
+            bandsL: [Float](repeating: 0, count: 96), bandsR: [Float](repeating: 0, count: 96),
+            isSilent: false, pianoKeys: bleed
+        )
+        sVoice.step(audio: bleedSnap, settings: settings, config: cfg, style: .piano, dt: dt)
+        let bleedLit = sVoice.pianoKeys.enumerated().compactMap { $0.element > 0 ? $0.offset : nil }
+        assert(bleedLit == [39, 43, 46], "Expected bleed-filtered triad [39,43,46], got \(bleedLit)")
+
+        // Real loud adjacent notes (C4 + C#4 both strong) MUST stay lit side-by-side.
+        var realCluster = [Float](repeating: 0, count: 88)
+        realCluster[39] = 0.92
+        realCluster[40] = 0.82 // 0.82/0.92 = 0.89 >= 0.74 -> keep!
+        let realClusterSnap = AudioSnapshot(
+            energyL: 0.6, energyR: 0.6, holdL: 0.6, holdR: 0.6,
+            agitationL: 0.3, agitationR: 0.3, peak: 0.9, rawRMS: 0.5,
+            bandsL: [Float](repeating: 0, count: 96), bandsR: [Float](repeating: 0, count: 96),
+            isSilent: false, pianoKeys: realCluster
+        )
+        sVoice.step(audio: realClusterSnap, settings: settings, config: cfg, style: .piano, dt: dt)
+        let realLit = sVoice.pianoKeys.enumerated().compactMap { $0.element > 0 ? $0.offset : nil }
+        assert(realLit.contains(39) && realLit.contains(40), "Expected real loud adjacent pair [39,40], got \(realLit)")
+
+        // Full 10-voice switch & partial switch.
+        let sTen = WaterSimulation()
+        var groupA = [Float](repeating: 0, count: 88)
+        for k in stride(from: 6, through: 60, by: 6) { groupA[k] = 0.90 } // 10 notes
+        let snapA = AudioSnapshot(
+            energyL: 0.6, energyR: 0.6, holdL: 0.6, holdR: 0.6,
+            agitationL: 0.3, agitationR: 0.3, peak: 0.9, rawRMS: 0.5,
+            bandsL: [Float](repeating: 0, count: 96), bandsR: [Float](repeating: 0, count: 96),
+            isSilent: false, pianoKeys: groupA
+        )
+        for _ in 0..<5 { sTen.step(audio: snapA, settings: settings, config: cfg, style: .piano, dt: dt) }
+        assert(sTen.pianoKeys.filter { $0 > 0 }.count == 10, "Expected 10 active keys for groupA")
+
+        var groupB = [Float](repeating: 0, count: 88)
+        for k in stride(from: 9, through: 63, by: 6) { groupB[k] = 0.86 } // 10 completely different notes
+        let snapB = AudioSnapshot(
+            energyL: 0.6, energyR: 0.6, holdL: 0.6, holdR: 0.6,
+            agitationL: 0.3, agitationR: 0.3, peak: 0.9, rawRMS: 0.5,
+            bandsL: [Float](repeating: 0, count: 96), bandsR: [Float](repeating: 0, count: 96),
+            isSilent: false, pianoKeys: groupB
+        )
+        sTen.step(audio: snapB, settings: settings, config: cfg, style: .piano, dt: dt)
+        let activeAfterFull = sTen.pianoKeys.filter { $0 > 0 }.count
+        assert(activeAfterFull == 10, "Expected 10 after full switch, got \(activeAfterFull)")
+        assert(stride(from: 6, through: 60, by: 6).allSatisfy { sTen.pianoKeys[$0] == 0 }, "Old keys lingered during 10-key switch")
+        print("OK [piano-smart-10] bleed=\(bleedLit) realCluster=\(realLit) fullSwitch=\(activeAfterFull)")
+
         print("ALL SIMULATION CHECKS PASSED")
     }
 }

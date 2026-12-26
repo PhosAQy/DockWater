@@ -16,6 +16,35 @@ struct AudioSnapshot {
     let bandsL: [Float]
     let bandsR: [Float]
     let isSilent: Bool
+    let pianoKeys: [Float]
+
+    init(
+        energyL: Float,
+        energyR: Float,
+        holdL: Float,
+        holdR: Float,
+        agitationL: Float,
+        agitationR: Float,
+        peak: Float,
+        rawRMS: Float,
+        bandsL: [Float],
+        bandsR: [Float],
+        isSilent: Bool,
+        pianoKeys: [Float] = []
+    ) {
+        self.energyL = energyL
+        self.energyR = energyR
+        self.holdL = holdL
+        self.holdR = holdR
+        self.agitationL = agitationL
+        self.agitationR = agitationR
+        self.peak = peak
+        self.rawRMS = rawRMS
+        self.bandsL = bandsL
+        self.bandsR = bandsR
+        self.isSilent = isSilent
+        self.pianoKeys = pianoKeys
+    }
 }
 
 enum AudioTapStatus: Equatable {
@@ -34,8 +63,13 @@ enum AudioTapStatus: Equatable {
 
 final class AudioTapEngine {
     static let bandCount = 96
+    static let pianoKeyCount = 88
     private static let fftSize = 2048
-    private static let ringSize = 4096
+    private static let pianoRingSize = 16384
+    private static let ringSize = 16384
+
+    /// Enabled only while `.piano` style is active so fluid modes pay zero extra CPU.
+    var enablePianoAnalysis: Bool = false
 
     private let stateQueue = DispatchQueue(label: "local.phosa.DockWater.audioTap")
     private var tapID: AudioObjectID = AudioObjectID(kAudioObjectUnknown)
@@ -66,6 +100,46 @@ final class AudioTapEngine {
     private var imagBuf = [Float](repeating: 0, count: fftSize / 2)
     private var magnitudes = [Float](repeating: 0, count: fftSize / 2)
     private var bandRanges: [(start: Int, end: Int, weight: Float)] = []
+
+    // Pre-allocated 94-bin Goertzel constant-Q resonator bank: 3 guard bins below A0 + 88 piano keys (A0..C8) + 3 guard bins above C8.
+    // Guard bins eliminate edge asymmetry so A0 and C8 have real neighbors for spectral contrast & broadband rejection.
+    private static let pianoGuardBins = 3
+    private static let pianoTotalBins = 88 + pianoGuardBins * 2
+    private static let pianoHarmonics: [(semitones: Int, weight: Float)] = [
+        (12, 0.56), // 2nd harmonic (octave) — strong on piano bass strings
+        (19, 0.36), // 3rd harmonic (octave + fifth)
+        (24, 0.26), // 4th harmonic (2 octaves)
+        (28, 0.19), // 5th harmonic (2 oct + major 3rd)
+        (31, 0.15), // 6th harmonic (2 oct + fifth)
+        (34, 0.09), // 7th harmonic (-31 cents off ET)
+        (36, 0.12), // 8th harmonic (3 octaves)
+        (38, 0.07), // 9th harmonic (3 oct + M2)
+        (40, 0.06), // 10th harmonic (3 oct + M3)
+        (42, 0.04), // 11th harmonic
+        (43, 0.05)  // 12th harmonic (3 oct + 5th)
+    ]
+    private let pianoFreqs: [Float] = (0..<(88 + 6)).map { b in
+        Float(440.0 * pow(2.0, (Double(b - 3) - 48.0) / 12.0))
+    }
+    private let pianoTiltTable: [Float] = (0..<(88 + 6)).map { b in
+        Float(pow(2.0, Double(b - 3) / 12.0 * 0.16)) // Gentle +0.96 dB/oct physical compensation (applied AFTER harmonic subtraction)
+    }
+    private var pianoMono = [Float](repeating: 0, count: 16384)
+    private var pianoDecim = [Float](repeating: 0, count: 2048)
+    private var pianoRaw = [Float](repeating: 0, count: 94)
+    private var pianoResidual = [Float](repeating: 0, count: 94)
+    private var pianoClean = [Float](repeating: 0, count: 94)
+    private var pianoUsed = [Bool](repeating: false, count: 94)
+    private var pianoSmoothedEnergy = [Float](repeating: 0, count: 88)
+    private var pianoActiveTarget = [Float](repeating: 0, count: 88)
+    private var pianoKeyHeld = [Bool](repeating: false, count: 88)
+    private var pianoHoldTimer = [Float](repeating: 0, count: 88)
+    private var pianoCooldownTimer = [Float](repeating: 0, count: 88)
+    private var pianoExplainedTime = [Float](repeating: 0, count: 88)
+    private var smoothPianoKeys = [Float](repeating: 0, count: 88)
+    private var pianoBassPeakHold: Float = 0.14
+    private var pianoTreblePeakHold: Float = 0.10
+    private var hannCache: [Int: [Float]] = [:]
 
     // Smoothed analysis state (independent L/R spectra, fast transients, slow level hold, agitation).
     private var smoothL: Float = 0
@@ -432,6 +506,7 @@ final class AudioTapEngine {
             return makeDemoSnapshot(dt: dt)
         }
 
+        let wantPiano = enablePianoAnalysis
         var localHasSamples = false
         os_unfair_lock_lock(&lock)
         if hasReceivedSamples {
@@ -442,6 +517,13 @@ final class AudioTapEngine {
                 let idx = (start + i) % cap
                 frameL[i] = ringL[idx]
                 frameR[i] = ringR[idx]
+            }
+            if wantPiano {
+                let pStart = (writeIndex - Self.pianoRingSize + cap) % cap
+                for i in 0..<Self.pianoRingSize {
+                    let idx = (pStart + i) % cap
+                    pianoMono[i] = 0.5 * (ringL[idx] + ringR[idx])
+                }
             }
         }
         os_unfair_lock_unlock(&lock)
@@ -523,6 +605,10 @@ final class AudioTapEngine {
         agitationL += (agTargetL - agitationL) * (agTargetL > agitationL ? 0.52 : 0.14)
         agitationR += (agTargetR - agitationR) * (agTargetR > agitationR ? 0.52 : 0.14)
 
+        if wantPiano {
+            computePianoKeys(normDiv: normDiv, isSilent: isFrameSilent, dt: dt)
+        }
+
         return AudioSnapshot(
             energyL: smoothL,
             energyR: smoothR,
@@ -534,8 +620,390 @@ final class AudioTapEngine {
             rawRMS: rawPeak,
             bandsL: smoothBandsL,
             bandsR: smoothBandsR,
-            isSilent: silentFrames > 75
+            isSilent: silentFrames > 75,
+            pianoKeys: wantPiano ? smoothPianoKeys : []
         )
+    }
+
+    private func hannWindow(length n: Int) -> [Float] {
+        if let cached = hannCache[n] { return cached }
+        var w = [Float](repeating: 0, count: n)
+        if n > 1 {
+            let inv = 1.0 / Float(n - 1)
+            // Right-skewed smooth cosine window (peak at 82% of buffer): cuts piano onset delay in half
+            // (~22ms vs ~44ms at C4) while keeping adjacent-semitone leakage below -11 dB.
+            let peak: Float = 0.82
+            for i in 0..<n {
+                let t = Float(i) * inv
+                let u = t < peak ? (t / peak) : ((1.0 - t) / (1.0 - peak))
+                w[i] = 0.5 * (1.0 - cos(Float.pi * max(0, min(1, u))))
+            }
+        }
+        hannCache[n] = w
+        return w
+    }
+
+    /// Dual-rate right-skewed Goertzel resonator bank tuned precisely to the 88 piano pitches
+    /// (A0=27.5 Hz ... C8=4186.01 Hz), with low-latency onset tracking (~33ms total at C4),
+    /// harmonic suppression, Schmitt-trigger hysteresis, and minimum hold/cooldown timers.
+    private func computePianoKeys(normDiv: Float, isSilent: Bool, dt: Float) {
+        let clampedDT = min(0.08, max(1.0 / 240.0, dt))
+        for k in 0..<Self.pianoKeyCount {
+            if pianoHoldTimer[k] > 0 { pianoHoldTimer[k] = max(0, pianoHoldTimer[k] - clampedDT) }
+            if pianoCooldownTimer[k] > 0 { pianoCooldownTimer[k] = max(0, pianoCooldownTimer[k] - clampedDT) }
+        }
+
+        if isSilent {
+            let decay = exp(-clampedDT / 0.10)
+            let energyDecay = exp(-clampedDT / 0.08)
+            for k in 0..<Self.pianoKeyCount {
+                pianoSmoothedEnergy[k] *= energyDecay
+                pianoKeyHeld[k] = false
+                pianoActiveTarget[k] = 0
+                pianoHoldTimer[k] = 0
+                pianoCooldownTimer[k] = 0
+                pianoExplainedTime[k] = 0
+                smoothPianoKeys[k] *= decay
+                if smoothPianoKeys[k] < 0.004 { smoothPianoKeys[k] = 0 }
+            }
+            return
+        }
+
+        // Low-pass decimate 16384 @ 48 kHz -> 2048 @ 6 kHz by 8-sample boxcar average for bass notes (A0..G#3).
+        let decFactor = 8
+        let decimCount = Self.pianoRingSize / decFactor
+        let decimSR = Float(sampleRate / Double(decFactor))
+        let fullSR = Float(sampleRate)
+        for j in 0..<decimCount {
+            let base = j * decFactor
+            var s: Float = 0
+            for t in 0..<decFactor { s += pianoMono[base + t] }
+            pianoDecim[j] = s * 0.125
+        }
+
+        let bassSplit = 36 // Left hand / bass: A0..G#3 (27.5–208 Hz); right hand / melody & treble: A3..C8 (220–4186 Hz)
+        let guardBins = Self.pianoGuardBins
+        let minTrebleWin = max(480, Int(round(0.012 * Double(fullSR)))) // >=12ms physically separates 3–5ms hammer clicks from tones
+        for b in 0..<Self.pianoTotalBins {
+            let freq = pianoFreqs[b]
+            let keyIdx = b - guardBins
+            let useDecim = (keyIdx < bassSplit)
+            let sr = useDecim ? decimSR : fullSR
+            let avail = useDecim ? decimCount : Self.pianoRingSize
+            // 22 cycles with right-skewed peak=0.82 cuts onset lag ~2x while preserving semitone isolation & >=12ms treble floor.
+            let minWin = useDecim ? 384 : minTrebleWin
+            let winLen = min(avail, max(minWin, Int(round(22.0 * sr / freq))))
+            let start = avail - winLen
+            let w = hannWindow(length: winLen)
+
+            let omega = 2.0 * Float.pi * freq / sr
+            let coeff = 2.0 * cos(omega)
+            var q0: Float = 0
+            var q1: Float = 0
+            var q2: Float = 0
+            if useDecim {
+                for i in 0..<winLen {
+                    q0 = coeff * q1 - q2 + pianoDecim[start + i] * w[i]
+                    q2 = q1
+                    q1 = q0
+                }
+            } else {
+                for i in 0..<winLen {
+                    q0 = coeff * q1 - q2 + pianoMono[start + i] * w[i]
+                    q2 = q1
+                    q1 = q0
+                }
+            }
+            let power = max(0, q1 * q1 + q2 * q2 - q1 * q2 * coeff)
+            // Pure un-tilted physical amplitude (no +16 dB noise ramp before harmonic subtraction).
+            pianoRaw[b] = sqrt(power) / max(1.0, Float(winLen) * 0.25)
+        }
+
+        // Iterative Klapuri-style harmonic comb subtraction in true UN-TILTED physical amplitude space:
+        // picks strongest fundamentals first, strips h=2..12 partials WITH matched Goertzel window side-lobes
+        // (+/-1 semitone) and stiff-string inharmonicity stretch (+1 semitone for h>=5) so no carved twin-peaks remain.
+        var globalRawMax: Float = 0
+        for b in 0..<Self.pianoTotalBins {
+            pianoResidual[b] = pianoRaw[b]
+            pianoClean[b] = 0
+            pianoUsed[b] = false
+            if b >= guardBins && b < guardBins + Self.pianoKeyCount && pianoRaw[b] > globalRawMax {
+                globalRawMax = pianoRaw[b]
+            }
+        }
+        let iterFloor = globalRawMax * 0.12
+        for _ in 0..<14 {
+            var bestB = -1
+            var bestSal: Float = 0
+            for b in guardBins..<(guardBins + Self.pianoKeyCount) where !pianoUsed[b] {
+                let v = pianoResidual[b]
+                if v < iterFloor { continue }
+                if v >= pianoResidual[b - 1] && v >= pianoResidual[b + 1] {
+                    // Slight salience boost for true fundamentals carrying matching 2nd/3rd/4th harmonics.
+                    let sal = v
+                        + (b + 12 < Self.pianoTotalBins ? 0.12 * pianoResidual[b + 12] : 0)
+                        + (b + 19 < Self.pianoTotalBins ? 0.06 * pianoResidual[b + 19] : 0)
+                        + (b + 24 < Self.pianoTotalBins ? 0.04 * pianoResidual[b + 24] : 0)
+                    if sal > bestSal {
+                        bestSal = sal
+                        bestB = b
+                    }
+                }
+            }
+            guard bestB >= 0 else { break }
+            let fundAmp = pianoResidual[bestB]
+            pianoUsed[bestB] = true
+            pianoClean[bestB] = fundAmp
+
+            // Subtract fundamental's own +/-1 window side-lobe footprint so adjacent weak bleed vanishes cleanly
+            // while a genuine loud semitone cluster stays strong.
+            let fundSide = fundAmp * 0.30
+            if bestB - 1 >= 0 { pianoResidual[bestB - 1] = max(0, pianoResidual[bestB - 1] - fundSide) }
+            if bestB + 1 < Self.pianoTotalBins { pianoResidual[bestB + 1] = max(0, pianoResidual[bestB + 1] - fundSide) }
+
+            for h in Self.pianoHarmonics {
+                let hb = bestB + h.semitones
+                guard hb < Self.pianoTotalBins else { break }
+                let sub = fundAmp * h.weight
+                let sideLobe = sub * 0.32
+                let stretchBonus: Float = h.semitones >= 28 ? 0.25 : 0.0
+                pianoResidual[hb] = max(0, pianoResidual[hb] - sub)
+                if hb - 1 >= 0 { pianoResidual[hb - 1] = max(0, pianoResidual[hb - 1] - sideLobe) }
+                if hb + 1 < Self.pianoTotalBins { pianoResidual[hb + 1] = max(0, pianoResidual[hb + 1] - sub * (0.32 + stretchBonus)) }
+            }
+        }
+
+        // Independent two-hand rolling peaks measured AFTER iterative harmonic extraction (dt-normalized).
+        var bassFrameMax: Float = 0
+        var trebleFrameMax: Float = 0
+        for k in 0..<Self.pianoKeyCount {
+            let b = k + guardBins
+            let val = pianoClean[b] * pianoTiltTable[b]
+            if k < bassSplit {
+                if val > bassFrameMax { bassFrameMax = val }
+            } else {
+                if val > trebleFrameMax { trebleFrameMax = val }
+            }
+        }
+        let kRise = 1.0 - exp(-clampedDT / 0.055)
+        let kFall = 1.0 - exp(-clampedDT / 0.45)
+        if bassFrameMax > pianoBassPeakHold {
+            pianoBassPeakHold += (bassFrameMax - pianoBassPeakHold) * kRise
+        } else {
+            pianoBassPeakHold += (max(bassFrameMax, normDiv * 0.24, 0.025) - pianoBassPeakHold) * kFall
+        }
+        // Keep treble floor linked to bass (0.30x) so faint uncancelled 13th+ overtones never stretch to full brightness,
+        // while real EDM/pop synth leads (>=30% of bass kick) still shine vividly on the right hand.
+        let trebleFloor = max(normDiv * 0.18, pianoBassPeakHold * 0.30, 0.022)
+        if trebleFrameMax > pianoTreblePeakHold {
+            pianoTreblePeakHold += (trebleFrameMax - pianoTreblePeakHold) * kRise
+        } else {
+            pianoTreblePeakHold += (max(trebleFrameMax, trebleFloor) - pianoTreblePeakHold) * kFall
+        }
+        let bassScale = 1.0 / max(0.025, pianoBassPeakHold)
+        let trebleScale = 1.0 / max(trebleFloor, pianoTreblePeakHold)
+
+        // Asymmetric dt-normalized envelope: extracted fundamental amplitude weighted by broadband tonality/SNR
+        // measured on the ORIGINAL un-sparse `pianoRaw` (using real guard bins at edges).
+        let attackAlpha = 1.0 - exp(-clampedDT / 0.010)
+        let releaseAlpha = 1.0 - exp(-clampedDT / 0.130)
+        var bassTop: Float = 0
+        var trebleTop: Float = 0
+        for k in 0..<Self.pianoKeyCount {
+            let b = k + guardBins
+            let c = pianoClean[b]
+            let rawScore: Float
+            if c > 0 {
+                pianoExplainedTime[k] = 0
+                let v = c * pianoTiltTable[b]
+                let wideFloor = 0.25 * (pianoRaw[b - 3] + pianoRaw[b - 2] + pianoRaw[b + 2] + pianoRaw[b + 3])
+                let snr = pianoRaw[b] / max(1e-5, wideFloor)
+                let tonality = min(1.0, max(0.0, (snr - 1.25) / 1.75))
+                let regScale = k < bassSplit ? bassScale : trebleScale
+                let combined = v * tonality * regScale
+                rawScore = max(0, min(1.0, (combined - 0.14) / 0.86))
+            } else {
+                pianoExplainedTime[k] += clampedDT
+                rawScore = 0
+            }
+            let a = rawScore > pianoSmoothedEnergy[k] ? attackAlpha : releaseAlpha
+            pianoSmoothedEnergy[k] += (rawScore - pianoSmoothedEnergy[k]) * a
+            if k < bassSplit {
+                if pianoSmoothedEnergy[k] > bassTop { bassTop = pianoSmoothedEnergy[k] }
+            } else {
+                if pianoSmoothedEnergy[k] > trebleTop { trebleTop = pianoSmoothedEnergy[k] }
+            }
+        }
+
+        // Evaluate key press/release EVERY frame (0ms queue delay); up to 10 keys total, with max 4 left-hand bass keys
+        // so kick drums / sub-bass never swallow melody & treble synth keys.
+        let maxVoices = 10
+        let maxBassVoices = 4
+        let bassOnThresh = max(0.32, bassTop * 0.52)
+        let bassOffThresh = max(0.16, bassTop * 0.30)
+        let trebleOnThresh = max(0.28, trebleTop * 0.44)
+        let trebleOffThresh = max(0.14, trebleTop * 0.25)
+        func neighborBleedRatio(_ dist: Int) -> Float {
+            dist == 1 ? 0.74 : 0.60
+        }
+
+        // 1. Hold or release existing sounding keys using per-register Schmitt thresholds.
+        //    If iterative harmonic extraction completely strips a note for >=40ms (e.g. a slower bass fundamental
+        //    just finished rising and explained away an early overtone flash), break holdTimer immediately.
+        var heldIndices: [Int] = []
+        heldIndices.reserveCapacity(maxVoices + 2)
+        for k in 0..<Self.pianoKeyCount where pianoKeyHeld[k] {
+            let offT = k < bassSplit ? bassOffThresh : trebleOffThresh
+            let explainedAway = pianoExplainedTime[k] >= 0.040
+            if !explainedAway && (pianoHoldTimer[k] > 0 || pianoSmoothedEnergy[k] >= offT) {
+                heldIndices.append(k)
+            } else {
+                pianoKeyHeld[k] = false
+                pianoCooldownTimer[k] = 0.12
+            }
+        }
+
+        // 2. Collect prominent new note candidates sorted strongest-first.
+        var newCandidates: [(index: Int, energy: Float)] = []
+        newCandidates.reserveCapacity(24)
+        for k in 0..<Self.pianoKeyCount where !pianoKeyHeld[k] {
+            let e = pianoSmoothedEnergy[k]
+            let onT = k < bassSplit ? bassOnThresh : trebleOnThresh
+            guard e >= onT else { continue }
+            if pianoCooldownTimer[k] > 0 && e < 0.78 { continue }
+            newCandidates.append((index: k, energy: e))
+        }
+        newCandidates.sort { $0.energy > $1.energy }
+
+        // 3. Apply symmetric amplitude-ratio neighbor filter + left-hand bass cap (<= 4) + total voice cap (<= 10).
+        for cand in newCandidates {
+            let neighbors = heldIndices.filter { abs($0 - cand.index) <= 2 }
+            var blockedAsBleed = false
+            var weakNeighborsToDrop: [Int] = []
+            for h in neighbors {
+                let d = abs(h - cand.index)
+                let ratio = neighborBleedRatio(d)
+                let hE = pianoSmoothedEnergy[h]
+                if cand.energy < hE * ratio {
+                    blockedAsBleed = true
+                    break
+                } else if hE < cand.energy * ratio {
+                    let lockFactor: Float = pianoHoldTimer[h] > 0 ? 1.15 : 1.0
+                    if cand.energy > hE / ratio * lockFactor {
+                        weakNeighborsToDrop.append(h)
+                    } else {
+                        blockedAsBleed = true
+                        break
+                    }
+                }
+            }
+            if blockedAsBleed { continue }
+
+            if !weakNeighborsToDrop.isEmpty {
+                for w in weakNeighborsToDrop {
+                    pianoKeyHeld[w] = false
+                    pianoCooldownTimer[w] = 0.12
+                }
+                heldIndices.removeAll { weakNeighborsToDrop.contains($0) }
+            }
+
+            let isBassCand = cand.index < bassSplit
+            let bassHeldCount = heldIndices.reduce(0) { $0 + ($1 < bassSplit ? 1 : 0) }
+            if isBassCand && bassHeldCount >= maxBassVoices {
+                // Bass hand is full: only steal another unlocked bass key (never crowd out right-hand melody).
+                if let victimPos = heldIndices.enumerated()
+                    .filter({ $0.element < bassSplit && pianoHoldTimer[$0.element] <= 0 })
+                    .min(by: { pianoSmoothedEnergy[$0.element] < pianoSmoothedEnergy[$1.element] })?.offset {
+                    let victimKey = heldIndices[victimPos]
+                    if cand.energy > pianoSmoothedEnergy[victimKey] * 1.18 {
+                        pianoKeyHeld[victimKey] = false
+                        pianoCooldownTimer[victimKey] = 0.12
+                        pianoKeyHeld[cand.index] = true
+                        pianoHoldTimer[cand.index] = 0.15
+                        heldIndices[victimPos] = cand.index
+                    }
+                }
+            } else if heldIndices.count < maxVoices {
+                pianoKeyHeld[cand.index] = true
+                pianoHoldTimer[cand.index] = 0.15
+                heldIndices.append(cand.index)
+            } else if let victimPos = heldIndices.enumerated()
+                .filter({ pianoHoldTimer[$0.element] <= 0 })
+                .min(by: { pianoSmoothedEnergy[$0.element] < pianoSmoothedEnergy[$1.element] })?.offset {
+                let victimKey = heldIndices[victimPos]
+                if cand.energy > pianoSmoothedEnergy[victimKey] * 1.18 {
+                    pianoKeyHeld[victimKey] = false
+                    pianoCooldownTimer[victimKey] = 0.12
+                    pianoKeyHeld[cand.index] = true
+                    pianoHoldTimer[cand.index] = 0.15
+                    heldIndices[victimPos] = cand.index
+                }
+            }
+        }
+
+        // 4. Refresh target brightness only for held main keys.
+        for k in 0..<Self.pianoKeyCount {
+            if pianoKeyHeld[k] {
+                let level = max(0.32, min(1.0, pianoSmoothedEnergy[k]))
+                pianoActiveTarget[k] = pow(level, 0.90)
+            } else {
+                pianoActiveTarget[k] = 0
+            }
+        }
+
+        // Instant visual strike (6ms attack) + crisp natural damper release (105ms).
+        let visAttack = 1.0 - exp(-clampedDT / 0.006)
+        let visRelease = 1.0 - exp(-clampedDT / 0.105)
+        var nonzeroCount = 0
+        for k in 0..<Self.pianoKeyCount {
+            let target = pianoActiveTarget[k]
+            let a = target > smoothPianoKeys[k] ? visAttack : visRelease
+            smoothPianoKeys[k] += (target - smoothPianoKeys[k]) * a
+            if smoothPianoKeys[k] < 0.004 && target == 0 {
+                smoothPianoKeys[k] = 0
+            } else if smoothPianoKeys[k] > 0 {
+                nonzeroCount += 1
+            }
+        }
+
+        // Hard 10-voice output invariant: active notes take priority; fading neighbors within <= 2 semitones clear cleanly.
+        if nonzeroCount > 0 {
+            var pressed: [(index: Int, value: Float)] = []
+            pressed.reserveCapacity(maxVoices)
+            var fading: [(index: Int, value: Float)] = []
+            fading.reserveCapacity(nonzeroCount)
+            for k in 0..<Self.pianoKeyCount where smoothPianoKeys[k] > 0 {
+                if pianoActiveTarget[k] > 0.02 {
+                    pressed.append((index: k, value: pianoActiveTarget[k]))
+                } else {
+                    fading.append((index: k, value: smoothPianoKeys[k]))
+                }
+            }
+            pressed.sort { $0.value > $1.value }
+            var keep: [Int] = []
+            keep.reserveCapacity(maxVoices)
+            for item in pressed where keep.count < maxVoices {
+                let dominated = keep.contains { prev in
+                    let d = abs(prev - item.index)
+                    guard d <= 2 else { return false }
+                    let prevVal = pianoActiveTarget[prev]
+                    return item.value < prevVal * neighborBleedRatio(d)
+                }
+                if !dominated { keep.append(item.index) }
+            }
+            if keep.count < maxVoices {
+                fading.sort { $0.value > $1.value }
+                for item in fading where keep.count < maxVoices {
+                    let nearPressed = keep.contains { abs($0 - item.index) <= 2 }
+                    if !nearPressed { keep.append(item.index) }
+                }
+            }
+            var mask = [Bool](repeating: false, count: Self.pianoKeyCount)
+            for k in keep { mask[k] = true }
+            for k in 0..<Self.pianoKeyCount where !mask[k] {
+                smoothPianoKeys[k] = 0
+            }
+        }
     }
 
     private func makeDemoSnapshot(dt: Float) -> AudioSnapshot {

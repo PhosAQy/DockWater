@@ -435,6 +435,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dockTracker.tick(now: now)
         visualConfigLoader.tick(now: now)
 
+        audioEngine.enablePianoAnalysis = (displayedStyle == .piano || settings.selectedStyle == .piano)
         let snap = audioEngine.snapshot(dt: dt, demoMode: settings.demoMode)
 
         if !settings.isEnabled {
@@ -450,6 +451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     foam: simulation.foam,
                     particles: simulation.particles,
                     sandGrains: simulation.sandGrains,
+                    pianoKeys: simulation.pianoKeys,
                     pour: simulation.pourSnapshot,
                     visualConfig: visualConfigLoader.current,
                     style: displayedStyle,
@@ -487,7 +489,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        // Turning ON from off/initial launch: wait out any residual fade-out, then pour in from top-left.
+        // Turning ON from off/initial launch: wait out any residual fade-out, then pour/reveal in.
         if !wasEnabled {
             wasEnabled = true
             if simulation.visibility <= 0.02 {
@@ -498,10 +500,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 pendingPourStyle = settings.selectedStyle
             }
         } else if settings.selectedStyle != displayedStyle {
-            // Style switched: fade out the current liquid first, then pour in the newly selected one.
+            // Style switched: fade out the current style first, then reveal the new one.
             pendingPourStyle = settings.selectedStyle
         } else if pendingPourStyle != nil && settings.selectedStyle == displayedStyle && simulation.visibility > 0.02 {
-            // User switched back to current style before fade finished.
             pendingPourStyle = nil
         }
 
@@ -534,6 +535,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 foam: simulation.foam,
                 particles: simulation.particles,
                 sandGrains: simulation.sandGrains,
+                pianoKeys: simulation.pianoKeys,
                 pour: simulation.pourSnapshot,
                 visualConfig: visualConfigLoader.current,
                 style: displayedStyle,
@@ -554,6 +556,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 foam: simulation.foam,
                 particles: simulation.particles,
                 sandGrains: simulation.sandGrains,
+                pianoKeys: simulation.pianoKeys,
                 pour: simulation.pourSnapshot,
                 visualConfig: visualConfigLoader.current,
                 style: displayedStyle,

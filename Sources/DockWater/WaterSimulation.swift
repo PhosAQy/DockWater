@@ -53,6 +53,7 @@ final class WaterSimulation {
     private(set) var foam: [Float]
     private(set) var particles: [WaterParticle] = []
     private(set) var sandGrains: [SandGrain] = []
+    private(set) var pianoKeys: [Float] = [Float](repeating: 0, count: 88)
     private(set) var pourSnapshot = PourSnapshot()
 
     private var frontVel: [Float]
@@ -148,6 +149,12 @@ final class WaterSimulation {
     /// to a low-rate idle heartbeat and skip redundant redraws.
     var hasActiveMotion: Bool {
         if pourElapsed < pourDuration { return true }
+        if lastStyle == .piano {
+            for k in 0..<pianoKeys.count where pianoKeys[k] > 0.006 {
+                return true
+            }
+            return false
+        }
         if trackWavePos >= -0.15 { return true }
         if !bassRipples.isEmpty { return true }
         if pointerDepth > 0.004 { return true }
@@ -232,10 +239,13 @@ final class WaterSimulation {
 
     func triggerPourIn(style: VisualStyle) {
         pourElapsed = 0
-        pourDuration = (style == .honey) ? 2.65 : 2.15
+        pourDuration = (style == .honey) ? 2.65 : (style == .piano ? 0.85 : 2.15)
         lastStyle = style
         particles.removeAll(keepingCapacity: true)
         sandGrains.removeAll(keepingCapacity: true)
+        if style == .piano {
+            for k in 0..<pianoKeys.count { pianoKeys[k] = 0 }
+        }
         for i in 0..<columnCount {
             frontHeights[i] = 0.002
             backHeights[i] = 0.002
@@ -354,6 +364,7 @@ final class WaterSimulation {
             case .clearWater, .ocean: visRate = targetVis > visibility ? 0.18 : 0.032
             case .honey:              visRate = targetVis > visibility ? 0.14 : 0.025
             case .dune:               visRate = targetVis > visibility ? 0.18 : 0.028
+            case .piano:              visRate = targetVis > visibility ? 0.22 : 0.032
             }
         }
         visibility += (targetVis - visibility) * min(1.0, visRate * dtScale)
@@ -385,6 +396,11 @@ final class WaterSimulation {
             halfWidthU: smoothPointerHalfWidthU
         )
 
+        if style == .piano {
+            stepPiano(audio: audio, pourT: isPouring ? pourT : nil, dtScale: dtScale)
+            pourSnapshot = PourSnapshot()
+            return
+        }
         if style == .dune {
             stepSolidSand(audio: audio, maxCap: max(0.45, min(0.86, Float(config.physics.maxHeight) + 0.10)), pourT: isPouring ? pourT : nil, pointer: effectivePointer, dt: clampedDT, dtScale: dtScale)
         } else {
@@ -392,6 +408,77 @@ final class WaterSimulation {
         }
 
         updatePourSnapshot(isPouring: isPouring, pourT: pourT)
+    }
+
+    private func stepPiano(audio: AudioSnapshot, pourT: Float?, dtScale: Float) {
+        if pianoKeys.count != 88 {
+            pianoKeys = [Float](repeating: 0, count: 88)
+        }
+        let hasInput = !audio.isSilent && audio.pianoKeys.count == 88
+        var nonzeroCount = 0
+        var targetCache = [Float](repeating: 0, count: 88)
+        for k in 0..<88 {
+            var target: Float = hasInput ? max(0, min(1.0, audio.pianoKeys[k])) : 0
+            // Graceful left-to-right glissando key ripple on enter.
+            if let pt = pourT {
+                let u = Float(k) / 87.0
+                let d = (u - pt * 1.15) / 0.065
+                let glint = exp(-(d * d)) * 0.58
+                target = max(target, glint)
+            }
+            targetCache[k] = target
+            if target > pianoKeys[k] {
+                pianoKeys[k] = target // Zero extra attack lag on piano strikes
+            } else {
+                pianoKeys[k] += (target - pianoKeys[k]) * min(1.0, 0.45 * dtScale)
+            }
+            if pianoKeys[k] < 0.004 && target == 0 {
+                pianoKeys[k] = 0
+            } else if pianoKeys[k] > 0 {
+                nonzeroCount += 1
+            }
+        }
+
+        // Strict <= 10 voices; allow side-by-side neighbors only when BOTH notes are genuinely prominent
+        // (suppress weaker bleed/overtone neighbors within 1-2 semitones).
+        if pourT == nil && nonzeroCount > 0 {
+            let maxVoices = 10
+            func bleedRatio(_ dist: Int) -> Float { dist == 1 ? 0.74 : 0.60 }
+            var pressed: [(index: Int, value: Float)] = []
+            pressed.reserveCapacity(16)
+            var fading: [(index: Int, value: Float)] = []
+            fading.reserveCapacity(nonzeroCount)
+            for k in 0..<88 where pianoKeys[k] > 0 {
+                if targetCache[k] > 0.02 {
+                    pressed.append((index: k, value: targetCache[k]))
+                } else {
+                    fading.append((index: k, value: pianoKeys[k]))
+                }
+            }
+            pressed.sort { $0.value > $1.value }
+            var keep: [Int] = []
+            keep.reserveCapacity(maxVoices)
+            for item in pressed where keep.count < maxVoices {
+                let dominated = keep.contains { prev in
+                    let d = abs(prev - item.index)
+                    return d <= 2 && item.value < targetCache[prev] * bleedRatio(d)
+                }
+                if !dominated { keep.append(item.index) }
+            }
+            if keep.count < maxVoices {
+                fading.sort { $0.value > $1.value }
+                for item in fading where keep.count < maxVoices {
+                    if keep.allSatisfy({ abs($0 - item.index) > 2 }) {
+                        keep.append(item.index)
+                    }
+                }
+            }
+            var mask = [Bool](repeating: false, count: 88)
+            for k in keep { mask[k] = true }
+            for k in 0..<88 where !mask[k] {
+                pianoKeys[k] = 0
+            }
+        }
     }
 
     private func updatePourSnapshot(isPouring: Bool, pourT pt: Float) {
