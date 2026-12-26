@@ -43,6 +43,24 @@ ditto -c -k --sequesterRsrc --keepParent "${APP_BUNDLE}" "${DIST_DIR}/${ZIP_NAME
 echo "==> Staging DMG contents..."
 ditto "${APP_BUNDLE}" "${STAGE_DIR}/${APP_NAME}.app"
 ln -s /Applications "${STAGE_DIR}/Applications"
+cat <<'EOF' > "${STAGE_DIR}/首次打开说明.txt"
+DockWater 首次打开说明（仅需一次）
+==================================
+
+由于 DockWater 当前使用自签证书（尚未做 Apple Developer ID 公证），
+首次从 DMG 拖入「应用程序」后，macOS 可能会弹出安全拦截。
+
+方式一（推荐，无需终端）：
+1. 先双击打开一次 /Applications/DockWater.app，弹窗后点「完成 / 好」。
+2. 打开「系统设置 → 隐私与安全」，滑到底部找到 DockWater，点击「仍要打开」。
+
+方式二（如提示「已损坏，无法打开」）：
+打开「终端」粘贴并回车执行下面这行命令（解除下载隔离属性）：
+
+xattr -dr com.apple.quarantine /Applications/DockWater.app
+
+完成后重新双击打开 DockWater 即可；后续通过菜单栏「检查更新」升级无需再次操作。
+EOF
 mkdir -p "${STAGE_DIR}/.background"
 cp "${BG_TIFF}" "${STAGE_DIR}/.background/background.tiff"
 
@@ -81,7 +99,7 @@ tell application "Finder"
     set current view of container window to icon view
     set toolbar visible of container window to false
     set statusbar visible of container window to false
-    set the bounds of container window to {240, 160, 860, 628}
+    set the bounds of container window to {240, 140, 860, 682}
     set viewOptions to the icon view options of container window
     set arrangement of viewOptions to not arranged
     set icon size of viewOptions to 84
@@ -89,6 +107,7 @@ tell application "Finder"
     set background picture of viewOptions to file ".background:background.tiff"
     set position of item "${APP_NAME}.app" of container window to {310, 116}
     set position of item "Applications" of container window to {310, 312}
+    set position of item "首次打开说明.txt" of container window to {532, 116}
     close
     open
     update without registering applications

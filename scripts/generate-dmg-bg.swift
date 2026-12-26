@@ -1,13 +1,14 @@
 import AppKit
 import Foundation
 
-// Generates a crisp 1x (620x440) + 2x (1240x880) HiDPI TIFF background for the DockWater DMG installer.
-// Top half: deep understated coastal ocean waves & foam shoreline (DockWater.app icon sits at 310, 122).
-// Bottom half: warm matte sandy beach with a stylized Dock bar row (Applications sits dead-center at 310, 316).
+// Generates a crisp 1x (620x508) + 2x (1240x1016) HiDPI TIFF background for the DockWater DMG installer.
+// Top half: deep understated coastal ocean waves & foam shoreline (DockWater.app icon sits at 310, 116).
+// Middle: warm matte sandy beach with a stylized Dock bar row (Applications sits dead-center at 310, 312).
+// Footer: concise first-launch Gatekeeper guide card (Privacy & Security / xattr).
 
 let outPath = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "Resources/dmg-background.tiff"
 let logicalW: CGFloat = 620
-let logicalH: CGFloat = 440
+let logicalH: CGFloat = 514
 
 func renderPNG(scale: CGFloat) -> Data? {
     let pw = Int(logicalW * scale)
@@ -376,13 +377,68 @@ func renderPNG(scale: CGFloat) -> Data? {
     ctx.strokePath()
     ctx.restoreGState()
 
-    // Upright bottom whisper hint on sand
+    // Upright bottom guide card for Gatekeeper first-launch (matches sand aesthetic cleanly)
     drawText(
         "将 DockWater 拖入中间「应用程序」即可安装",
-        font: NSFont.systemFont(ofSize: 12, weight: .regular),
-        color: NSColor(calibratedRed: 0.32, green: 0.28, blue: 0.23, alpha: 0.68),
+        font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
+        color: NSColor(calibratedRed: 0.30, green: 0.26, blue: 0.21, alpha: 0.78),
         centerX: logicalW * 0.5,
-        topY: 398
+        topY: 389
+    )
+
+    let cardRect = CGRect(x: 28, y: 412, width: logicalW - 56, height: 86)
+    let cardPath = CGPath(roundedRect: cardRect, cornerWidth: 14, cornerHeight: 14, transform: nil)
+    ctx.addPath(cardPath)
+    ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.99, blue: 0.96, alpha: 0.56).cgColor)
+    ctx.fillPath()
+    ctx.addPath(cardPath)
+    ctx.setStrokeColor(NSColor(calibratedRed: 0.42, green: 0.37, blue: 0.30, alpha: 0.20).cgColor)
+    ctx.setLineWidth(1.0)
+    ctx.strokePath()
+
+    func drawLeftText(_ text: String, font: NSFont, color: NSColor, x: CGFloat, topY: CGFloat) {
+        let attr = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
+        let sz = attr.size()
+        ctx.saveGState()
+        ctx.translateBy(x: x, y: topY + sz.height)
+        ctx.scaleBy(x: 1, y: -1)
+        attr.draw(at: .zero)
+        ctx.restoreGState()
+    }
+
+    drawText(
+        "首次打开若被系统拦截（仅需一次）",
+        font: NSFont.systemFont(ofSize: 11.5, weight: .semibold),
+        color: NSColor(calibratedRed: 0.22, green: 0.20, blue: 0.17, alpha: 0.92),
+        centerX: logicalW * 0.5,
+        topY: 421
+    )
+    drawLeftText(
+        "① 前往「系统设置 → 隐私与安全」，滑到底部点击「仍要打开」",
+        font: NSFont.systemFont(ofSize: 11, weight: .regular),
+        color: NSColor(calibratedRed: 0.26, green: 0.23, blue: 0.20, alpha: 0.86),
+        x: 46,
+        topY: 441
+    )
+    drawLeftText(
+        "② 若提示「已损坏」，打开右上「首次打开说明.txt」复制以下命令在终端执行：",
+        font: NSFont.systemFont(ofSize: 10.5, weight: .regular),
+        color: NSColor(calibratedRed: 0.30, green: 0.27, blue: 0.23, alpha: 0.78),
+        x: 46,
+        topY: 458
+    )
+
+    let codeRect = CGRect(x: 46, y: 474, width: logicalW - 92, height: 18)
+    let codePath = CGPath(roundedRect: codeRect, cornerWidth: 5, cornerHeight: 5, transform: nil)
+    ctx.addPath(codePath)
+    ctx.setFillColor(NSColor(calibratedRed: 0.20, green: 0.23, blue: 0.26, alpha: 0.08).cgColor)
+    ctx.fillPath()
+    drawText(
+        "xattr -dr com.apple.quarantine /Applications/DockWater.app",
+        font: NSFont.monospacedSystemFont(ofSize: 9.5, weight: .medium),
+        color: NSColor(calibratedRed: 0.16, green: 0.22, blue: 0.28, alpha: 0.90),
+        centerX: logicalW * 0.5,
+        topY: 477
     )
 
     NSGraphicsContext.restoreGraphicsState()
