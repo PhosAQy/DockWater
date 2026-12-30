@@ -4,16 +4,19 @@ import Combine
 enum VisualStyle: String, CaseIterable, Identifiable {
     case clearWater
     case ocean
+    case albumWave
     case honey
     case dune
     case piano
 
     var id: String { rawValue }
+    var isWater: Bool { self == .clearWater || self == .ocean || self == .albumWave }
 
     var displayName: String {
         switch self {
         case .clearWater: return "清水"
         case .ocean: return "海浪"
+        case .albumWave: return "声潮"
         case .honey: return "蜂蜜"
         case .dune: return "流沙"
         case .piano: return "钢琴"
@@ -24,6 +27,7 @@ enum VisualStyle: String, CaseIterable, Identifiable {
         switch self {
         case .clearWater: return "drop"
         case .ocean: return "water.waves"
+        case .albumWave: return "waveform.circle.fill"
         case .honey: return "drop.fill"
         case .dune: return "mountain.2.fill"
         case .piano: return "pianokeys"
@@ -48,10 +52,59 @@ enum PianoMode: String, CaseIterable, Identifiable {
 final class SettingsStore: ObservableObject {
     static let shared = SettingsStore()
 
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
+    static let lyricOffsetLimit = 3000
+    private var outputUID: String?
+    @Published private(set) var lyricOutputName: String?
+    @Published private(set) var lyricOffsetMS = 0
 
-    @Published var isEnabled: Bool {
-        didSet { defaults.set(isEnabled, forKey: "isEnabled") }
+    func selectLyricOutput(uid: String?, name: String?) {
+        outputUID = uid
+        lyricOutputName = name
+        let offsets = defaults.dictionary(forKey: "lyricOffsetsMS") as? [String: Int]
+        lyricOffsetMS = uid.flatMap { offsets?[$0] } ?? 0
+    }
+
+    func setLyricOffset(_ ms: Int) {
+        guard let outputUID else { return }
+        lyricOffsetMS = min(Self.lyricOffsetLimit, max(-Self.lyricOffsetLimit, ms))
+        var offsets = defaults.dictionary(forKey: "lyricOffsetsMS") as? [String: Int] ?? [:]
+        offsets[outputUID] = lyricOffsetMS == 0 ? nil : lyricOffsetMS
+        defaults.set(offsets, forKey: "lyricOffsetsMS")
+    }
+
+    // Keep the two choices intact. The master switch changes only whether they
+    // are applied, including when lyrics are the only thing being shown.
+    private let temporaryEffects: Bool
+
+    @Published var wantsDockEffects: Bool {
+        didSet {
+            if !temporaryEffects { defaults.set(wantsDockEffects, forKey: "isEnabled") }
+        }
+    }
+
+    @Published var wantsLyrics: Bool {
+        didSet { defaults.set(wantsLyrics, forKey: "showLyrics") }
+    }
+
+    @Published private(set) var effectsSuspended: Bool {
+        didSet {
+            if !temporaryEffects { defaults.set(effectsSuspended, forKey: "effectsSuspended") }
+        }
+    }
+
+    var dockActive: Bool { wantsDockEffects && !effectsSuspended }
+    var lyricsActive: Bool { wantsLyrics && !effectsSuspended }
+
+    var isPoweredOn: Bool {
+        get { dockActive || lyricsActive }
+        set {
+            guard newValue != isPoweredOn else { return }
+            // No previous combination to restore, e.g. both switches were
+            // individually turned off. Start with the Dock alone.
+            if newValue && !wantsDockEffects && !wantsLyrics { wantsDockEffects = true }
+            effectsSuspended = !newValue
+        }
     }
 
     @Published var selectedStyle: VisualStyle {
@@ -114,7 +167,8 @@ final class SettingsStore: ObservableObject {
         didSet { defaults.set(pianoVocalCut, forKey: "pianoVocalCut") }
     }
 
-    private init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         defaults.register(defaults: [
             "isEnabled": true,
             "selectedStyle": VisualStyle.clearWater.rawValue,
@@ -132,7 +186,10 @@ final class SettingsStore: ObservableObject {
             "pianoVocalCut": true
         ])
 
-        isEnabled = defaults.bool(forKey: "isEnabled")
+        temporaryEffects = defaults.volatileDomain(forName: UserDefaults.argumentDomain)["isEnabled"] != nil
+        wantsDockEffects = defaults.bool(forKey: "isEnabled")
+        wantsLyrics = defaults.bool(forKey: "showLyrics")
+        effectsSuspended = !temporaryEffects && defaults.bool(forKey: "effectsSuspended")
         selectedStyle = VisualStyle(rawValue: defaults.string(forKey: "selectedStyle") ?? "") ?? .clearWater
         demoMode = defaults.bool(forKey: "demoMode")
         opacity = defaults.double(forKey: "opacity")

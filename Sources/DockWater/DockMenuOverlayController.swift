@@ -7,7 +7,7 @@ final class DockMenuState: ObservableObject {
     @Published var isMenuOpen = false
     @Published var hoverStyle: VisualStyle? = nil
     @Published var selectedStyle: VisualStyle = .clearWater
-    @Published var isEnabled = true
+    @Published var isPoweredOn = true
     @Published var opacity: Double = 0.86
     @Published var cornerRadius: CGFloat = 22.0
     @Published var isDark = true
@@ -24,17 +24,17 @@ private final class FirstMouseHostingView<Content: View>: NSHostingView<Content>
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
-private struct DockGearBubbleView: View {
+struct DockQuickControls: View {
     @ObservedObject var state: DockMenuState
     var onOpen: () -> Void
+    var onToggleEnabled: () -> Void
 
     private var accentColor: Color {
         state.isDark ? Color.white : Color.primary
     }
 
     var body: some View {
-        ZStack(alignment: .leading) {
-            Color.clear
+        HStack(spacing: 6) {
             Button(action: onOpen) {
                 ZStack {
                     Circle()
@@ -67,7 +67,6 @@ private struct DockGearBubbleView: View {
                 .shadow(color: .black.opacity(state.isDark ? 0.34 : 0.14), radius: 7, x: 0, y: 2)
                 .scaleEffect(state.isBubbleVisible ? (state.isBubbleHovered ? 1.07 : 1.0) : 0.56)
                 .opacity(state.isBubbleVisible ? 1.0 : 0.0)
-                .offset(x: state.isBubbleVisible ? 10 : -38)
             }
             .buttonStyle(.plain)
             .focusable(false)
@@ -78,9 +77,15 @@ private struct DockGearBubbleView: View {
                     state.isBubbleHovered = inside
                 }
             }
+            .accessibilityLabel("DockWater 设置")
             .help("DockWater 设置与实时预览")
+
+            PowerCircleButton(isEnabled: state.isPoweredOn, action: onToggleEnabled)
+                .scaleEffect(state.isBubbleVisible ? 1 : 0.56)
+                .opacity(state.isBubbleVisible ? 1 : 0)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .offset(x: state.isBubbleVisible ? 0 : -36)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
         .animation(.spring(response: 0.32, dampingFraction: 0.76), value: state.isBubbleVisible)
     }
@@ -111,6 +116,7 @@ private struct StyleTintPalette {
     static func color(for style: VisualStyle) -> Color {
         switch style {
         case .clearWater: return Color(red: 0.62, green: 0.78, blue: 0.94)
+        case .albumWave: return Color(red: 0.63, green: 0.43, blue: 1.00)
         case .ocean: return Color(red: 0.08, green: 0.58, blue: 1.00)
         case .honey: return Color(red: 0.96, green: 0.72, blue: 0.14)
         case .dune: return Color(red: 0.80, green: 0.64, blue: 0.44)
@@ -216,7 +222,7 @@ private struct StylePillButton: View {
                     .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(textColor)
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 9)
             .padding(.vertical, 8)
             .background(Capsule(style: .continuous).fill(fillColor))
             .overlay(Capsule(style: .continuous).stroke(strokeColor, lineWidth: strokeWidth))
@@ -233,35 +239,35 @@ private struct StylePillButton: View {
 
 private struct PowerCircleButton: View {
     let isEnabled: Bool
-    let isDark: Bool
     let action: () -> Void
-
-    private var iconColor: Color {
-        if isEnabled {
-            return isDark ? Color.green : Color(red: 0.08, green: 0.62, blue: 0.24)
-        }
-        return isDark ? Color.white.opacity(0.62) : Color.black.opacity(0.48)
-    }
-
-    private var strokeColor: Color {
-        if isEnabled { return Color.green.opacity(0.68) }
-        return isDark ? Color.white.opacity(0.22) : Color.black.opacity(0.10)
-    }
+    @State private var hovered = false
+    private let mint = Color(red: 0.34, green: 1, blue: 0.79)
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: "power")
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(iconColor)
-                .frame(width: 32, height: 32)
-                .background(Circle().fill(isDark ? Color.black.opacity(0.56) : Color.white.opacity(0.88)))
-                .overlay(Circle().stroke(strokeColor, lineWidth: 1.0))
-                .contentShape(Circle())
+            ZStack {
+                Circle()
+                    .fill(isEnabled ? mint : Color(white: 0.13).opacity(0.94))
+                    .overlay(Circle().stroke(.white.opacity(isEnabled ? 0.70 : 0.24), lineWidth: 1))
+                    .shadow(color: isEnabled ? mint.opacity(0.52) : .black.opacity(0.20), radius: 5, y: 1)
+                Image(systemName: "power")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(isEnabled ? Color(red: 0.02, green: 0.23, blue: 0.20) : .white.opacity(0.64))
+            }
+            .frame(width: 34, height: 34)
+            .scaleEffect(hovered ? 1.07 : 1)
+            .animation(.easeOut(duration: 0.12), value: hovered)
+            .animation(.easeInOut(duration: 0.16), value: isEnabled)
+            .padding(2)
+            .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .focusable(false)
         .focusEffectDisabled()
-        .help(isEnabled ? "暂停动效" : "开启动效")
+        .onHover { hovered = $0 }
+        .accessibilityLabel("Dock 动效和歌词总开关")
+        .accessibilityValue(isEnabled ? "已开启" : "已关闭")
+        .help(isEnabled ? "关闭 Dock 动效和歌词" : "恢复之前的动效和歌词设置")
     }
 }
 
@@ -426,7 +432,7 @@ struct DockSettingsMenuControlsView: View {
                 Spacer(minLength: 8)
 
                 // Compact enable/disable pill
-                PowerCircleButton(isEnabled: state.isEnabled, isDark: state.isDark, action: onToggleEnabled)
+                PowerCircleButton(isEnabled: state.isPoweredOn, action: onToggleEnabled)
 
                 // Slim opacity slider
                 HStack(spacing: 5) {
@@ -473,6 +479,7 @@ struct DockSettingsMenuControlsView: View {
 final class DockMenuOverlayController {
     let state = DockMenuState()
     private let settings: SettingsStore
+    private static let controlsWidth: CGFloat = 106
     private let bubbleWindow: NSPanel
     private let menuWindow: KeyablePanel
     private let menuBackdropView: NSVisualEffectView
@@ -498,7 +505,7 @@ final class DockMenuOverlayController {
     init(settings: SettingsStore) {
         self.settings = settings
         state.selectedStyle = settings.selectedStyle
-        state.isEnabled = settings.isEnabled
+        state.isPoweredOn = settings.isPoweredOn
         state.opacity = settings.opacity
         state.pianoMode = settings.pianoMode
         state.pianoVocalCut = settings.pianoVocalCut
@@ -506,9 +513,9 @@ final class DockMenuOverlayController {
         let dockLevel = Int(CGWindowLevelForKey(.dockWindow))
         let overlayLevel = NSWindow.Level(rawValue: dockLevel + 1)
 
-        // 1. Extruding gear bubble positioned at the right edge of the Dock
+        // Settings and power share one window and hover region.
         bubbleWindow = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 64, height: 68),
+            contentRect: NSRect(x: 0, y: 0, width: Self.controlsWidth, height: 68),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -573,18 +580,20 @@ final class DockMenuOverlayController {
         menuWindow.contentView = root
 
         // Wire closures cleanly now that self is initialized.
-        bubbleWindow.contentView = FirstMouseHostingView(rootView: DockGearBubbleView(state: state) { [weak self] in
-            self?.openMenu()
-        })
+        bubbleWindow.contentView = FirstMouseHostingView(rootView: DockQuickControls(
+            state: state,
+            onOpen: { [weak self] in self?.openMenu() },
+            onToggleEnabled: { [weak self] in self?.togglePower() }
+        ))
         menuControlsHost.rootView = DockSettingsMenuControlsView(
             state: state,
             onSelectStyle: { [weak self] style in
                 guard let self else { return }
                 self.state.selectedStyle = style
                 self.settings.selectedStyle = style
-                if !self.settings.isEnabled {
-                    self.settings.isEnabled = true
-                    self.state.isEnabled = true
+                if !self.settings.effectsSuspended && !self.settings.wantsDockEffects {
+                    self.settings.wantsDockEffects = true
+                    self.state.isPoweredOn = true
                 }
                 self.previewWaterView.style = style
                 self.previewWaterView.needsDisplay = true
@@ -600,12 +609,7 @@ final class DockMenuOverlayController {
                 self.settings.pianoVocalCut.toggle()
                 self.state.pianoVocalCut = self.settings.pianoVocalCut
             },
-            onToggleEnabled: { [weak self] in
-                guard let self else { return }
-                self.settings.isEnabled.toggle()
-                self.state.isEnabled = self.settings.isEnabled
-                self.onToggleEnabled?()
-            },
+            onToggleEnabled: { [weak self] in self?.togglePower() },
             onChangeOpacity: { [weak self] val in
                 guard let self else { return }
                 self.state.opacity = val
@@ -624,6 +628,7 @@ final class DockMenuOverlayController {
     func hideAll() {
         removeMonitors()
         restorePresentationIfNeeded()
+        leaveZoneSince = nil
         state.isBubbleVisible = false
         state.isBubbleHovered = false
         state.isMenuOpen = false
@@ -640,24 +645,46 @@ final class DockMenuOverlayController {
         NSApp.presentationOptions = previousPresentationOptions
     }
 
-    func syncTheme() {
+    private func togglePower() {
+        settings.isPoweredOn.toggle()
+        state.isPoweredOn = settings.isPoweredOn
+        onToggleEnabled?()
+    }
+
+    private func syncSettings() {
+        if state.selectedStyle != settings.selectedStyle { state.selectedStyle = settings.selectedStyle }
+        if state.isPoweredOn != settings.isPoweredOn { state.isPoweredOn = settings.isPoweredOn }
+        if state.opacity != settings.opacity { state.opacity = settings.opacity }
+        if state.pianoMode != settings.pianoMode { state.pianoMode = settings.pianoMode }
+        if state.pianoVocalCut != settings.pianoVocalCut { state.pianoVocalCut = settings.pianoVocalCut }
+    }
+
+    private func syncTheme() {
         let dark = (NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
-        if state.isDark != dark {
-            state.isDark = dark
-        }
+        guard state.isDark != dark || menuBackdropView.appearance == nil else { return }
+        state.isDark = dark
         let app = NSAppearance(named: dark ? .darkAqua : .aqua)
         menuBackdropView.appearance = app
         previewWaterView.appearance = app
         menuControlsHost.appearance = app
     }
 
-    private func visibleDockRect(rawFrame: NSRect, cornerRadius: CGFloat) -> (rect: NSRect, radius: CGFloat) {
+    private func visibleDockRect(rawFrame: NSRect, cornerRadius: CGFloat) -> (rect: NSRect, radius: CGFloat, screen: NSRect) {
         let screen = NSScreen.screens.first(where: { $0.frame.intersects(rawFrame) }) ?? NSScreen.main
         let vis = screen?.visibleFrame ?? rawFrame
         let overhang = min(12.0, max(0.0, rawFrame.maxY - vis.minY))
         let h = max(48.0, rawFrame.height - overhang)
         let r = min(cornerRadius, h * 0.5)
-        return (NSRect(x: rawFrame.minX, y: rawFrame.minY, width: rawFrame.width, height: h), r)
+        return (NSRect(x: rawFrame.minX, y: rawFrame.minY, width: rawFrame.width, height: h), r, screen?.frame ?? rawFrame)
+    }
+
+    static func controlsFrame(dock: NSRect, screen: NSRect) -> NSRect {
+        // Keep both targets together above the last icon if the Dock fills the display.
+        if dock.maxX + controlsWidth > screen.maxX {
+            return NSRect(x: min(screen.maxX, dock.maxX) - controlsWidth, y: dock.maxY,
+                          width: controlsWidth, height: 62)
+        }
+        return NSRect(x: dock.maxX, y: dock.minY, width: controlsWidth, height: dock.height)
     }
 
     func tick(now: TimeInterval, dockFrame: NSRect, cornerRadius: CGFloat, isDockHidden: Bool, unlocked: Bool) {
@@ -671,11 +698,7 @@ final class DockMenuOverlayController {
         // Keep the open menu anchored even if an auto-hidden Dock temporarily retracts underneath it.
         if state.isMenuOpen {
             syncTheme()
-            state.selectedStyle = settings.selectedStyle
-            state.isEnabled = settings.isEnabled
-            state.opacity = settings.opacity
-            state.pianoMode = settings.pianoMode
-            state.pianoVocalCut = settings.pianoVocalCut
+            syncSettings()
             return
         }
 
@@ -686,30 +709,27 @@ final class DockMenuOverlayController {
             return
         }
 
-        syncTheme()
-        lastDockFrame = dockFrame
-        state.selectedStyle = settings.selectedStyle
-        state.isEnabled = settings.isEnabled
-        state.opacity = settings.opacity
-        state.pianoMode = settings.pianoMode
-        state.pianoVocalCut = settings.pianoVocalCut
-
-        let (visDock, bodyRadius) = visibleDockRect(rawFrame: dockFrame, cornerRadius: cornerRadius)
-        state.cornerRadius = bodyRadius
-
-        // Keep bubble tucked strictly at the right edge of the Dock capsule
-        let bubbleRect = NSRect(x: visDock.maxX - 1, y: visDock.minY, width: 64, height: visDock.height)
-        if bubbleWindow.frame != bubbleRect {
-            bubbleWindow.setFrame(bubbleRect, display: true, animate: false)
-        }
-
-        // Right-edge hover zone: triggers smoothly as cursor enters the rightmost part of the Dock or the extruded bubble.
+        // Avoid screen lookups and SwiftUI changes while far from either placement.
         let mouse = NSEvent.mouseLocation
-        let inRightDockEdge = mouse.x >= visDock.maxX - 64 && mouse.x <= visDock.maxX + 66 &&
+        let reach = Self.controlsWidth + 4
+        guard state.isBubbleVisible || (abs(mouse.x - dockFrame.maxX) <= reach
+            && mouse.y >= dockFrame.minY - 8 && mouse.y <= dockFrame.maxY + 68)
+        else { return }
+        lastDockFrame = dockFrame
+
+        let (visDock, bodyRadius, screen) = visibleDockRect(rawFrame: dockFrame, cornerRadius: cornerRadius)
+        let bubbleRect = Self.controlsFrame(dock: visDock, screen: screen)
+        let inRightDockEdge = mouse.x >= visDock.maxX - 64 && mouse.x <= visDock.maxX + 4 &&
             mouse.y >= visDock.minY - 8 && mouse.y <= visDock.maxY + 8
-        let inBubble = state.isBubbleVisible && bubbleRect.insetBy(dx: -4, dy: -4).contains(mouse)
+        let inBubble = bubbleRect.insetBy(dx: -4, dy: -4).contains(mouse)
 
         if inRightDockEdge || inBubble {
+            syncTheme()
+            if state.isPoweredOn != settings.isPoweredOn { state.isPoweredOn = settings.isPoweredOn }
+            if state.cornerRadius != bodyRadius { state.cornerRadius = bodyRadius }
+            if bubbleWindow.frame != bubbleRect {
+                bubbleWindow.setFrame(bubbleRect, display: true, animate: false)
+            }
             leaveZoneSince = nil
             if !state.isBubbleVisible {
                 bubbleWindow.orderFrontRegardless()
@@ -770,7 +790,7 @@ final class DockMenuOverlayController {
         guard !state.isMenuOpen, lastDockFrame.width > 40 else { return }
         isAnimatingClose = false
         syncTheme()
-        let (visDock, bodyRadius) = visibleDockRect(rawFrame: lastDockFrame, cornerRadius: state.cornerRadius)
+        let (visDock, bodyRadius, _) = visibleDockRect(rawFrame: lastDockFrame, cornerRadius: state.cornerRadius)
         let screen = NSScreen.screens.first(where: { $0.frame.intersects(visDock) }) ?? NSScreen.main
         let scrVis = screen?.visibleFrame ?? visDock
         let menuW = min(max(200, scrVis.width - 24), max(visDock.width, 860))
@@ -783,11 +803,7 @@ final class DockMenuOverlayController {
         bubbleWindow.ignoresMouseEvents = true
         bubbleWindow.orderOut(nil)
 
-        state.selectedStyle = settings.selectedStyle
-        state.isEnabled = settings.isEnabled
-        state.opacity = settings.opacity
-        state.pianoMode = settings.pianoMode
-        state.pianoVocalCut = settings.pianoVocalCut
+        syncSettings()
         state.hoverStyle = nil
         state.isMenuOpen = true
 

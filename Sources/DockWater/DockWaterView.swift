@@ -19,6 +19,28 @@ final class DockWaterView: NSView {
     var pour: PourSnapshot = PourSnapshot()
     var visualConfig: VisualConfig = .default
     var style: VisualStyle = .clearWater
+    var albumGradient = AlbumGradient.fallback
+    private lazy var albumFill = AlbumWaterFill()
+    private var albumTransition = AlbumTransition()
+    private var albumRipple: AlbumRipple?
+
+    func updateAlbum(_ gradient: AlbumGradient, landed: Bool, now: TimeInterval) -> Bool {
+        if landed {
+            albumRipple = gradient == albumGradient ? nil : AlbumRipple(previous: albumGradient, front: 0)
+            albumTransition = AlbumTransition(gradient)
+        } else {
+            albumTransition.change(to: gradient, at: now)
+        }
+        let next = albumTransition.sample(at: now)
+        guard next != albumGradient else { return false }
+        albumGradient = next
+        return true
+    }
+
+    func advanceAlbumRipple(to front: Float?) {
+        guard let front else { albumRipple = nil; return }
+        albumRipple?.front = front
+    }
     /// Override for offscreen preview; defaults to runtime detection of macOS 26 (Tahoe).
     var forceMacOS26Boost: Bool? = nil
 
@@ -62,7 +84,7 @@ final class DockWaterView: NSView {
                 palette: frost ? Self.tahoeBoost(pal, isClearWater: true, isDark: isDark) : pal,
                 frostBoost: frost
             )
-        case .ocean:
+        case .ocean, .albumWave:
             let pal = isDark ? visualConfig.dark : visualConfig.light
             drawOcean(
                 ctx: ctx,
@@ -80,7 +102,7 @@ final class DockWaterView: NSView {
         }
 
         if style != .piano && pour.active {
-            let pourBoost: CGFloat = style == .ocean ? (frost ? 1.44 : 1.32) : (frost ? 1.22 : 1.0)
+            let pourBoost: CGFloat = (style == .ocean || style == .albumWave) ? (frost ? 1.44 : 1.32) : (frost ? 1.22 : 1.0)
             drawPourStream(ctx: ctx, alpha: min(1.0, alpha * pourBoost), isDark: isDark)
         }
 
@@ -167,6 +189,9 @@ final class DockWaterView: NSView {
         case .ocean:
             bodyColor = NSColor(displayP3Red: 0.04, green: 0.58, blue: 1.00, alpha: 0.96 * alpha)
             sheenColor = NSColor(displayP3Red: 0.86, green: 0.97, blue: 1.00, alpha: 0.92 * alpha)
+        case .albumWave:
+            bodyColor = albumGradient.color(at: albumGradient.stops.count / 2).withAlphaComponent(alpha)
+            sheenColor = .white.withAlphaComponent(alpha * 0.92)
         default: // honey
             bodyColor = NSColor(displayP3Red: 1.00, green: 0.84, blue: 0.14, alpha: 0.95 * alpha)
             sheenColor = NSColor(displayP3Red: 1.00, green: 0.98, blue: 0.72, alpha: 0.88 * alpha)
@@ -278,29 +303,36 @@ final class DockWaterView: NSView {
     private func drawOcean(ctx: CGContext, alpha: CGFloat, isDark: Bool, palette pal: PaletteConfig, frostBoost: Bool) {
         let foamCfg = visualConfig.foam
 
-        // 1. Deep background coastal swell
-        let backPath = makeWaterPath(heights: backHeights)
-        ctx.saveGState()
-        ctx.addPath(backPath)
-        ctx.clip()
-        drawVerticalGradient(ctx: ctx, colors: [
-            pal.color(pal.backTop, alphaScale: alpha),
-            pal.color(pal.backBottom, alphaScale: alpha)
-        ])
-        ctx.restoreGState()
+        // The rear layer never crosses the front surface. Use a single fill for
+        // album water so blue from the ocean palette can't bleed through it.
+        if style != .albumWave {
+            ctx.saveGState()
+            ctx.addPath(makeWaterPath(heights: backHeights))
+            ctx.clip()
+            drawVerticalGradient(ctx: ctx, colors: [
+                pal.color(pal.backTop, alphaScale: alpha),
+                pal.color(pal.backBottom, alphaScale: alpha)
+            ])
+            ctx.restoreGState()
+        }
 
-        // 2. Steeper foreground sea body
-        let frontPath = makeWaterPath(heights: frontHeights)
         ctx.saveGState()
-        ctx.addPath(frontPath)
+        ctx.addPath(makeWaterPath(heights: frontHeights))
         ctx.clip()
-        drawVerticalGradient(ctx: ctx, colors: [
-            pal.color(pal.frontTop, alphaScale: alpha),
-            pal.color(pal.frontMid, alphaScale: alpha),
-            pal.color(pal.frontBottom, alphaScale: alpha)
-        ], locations: [0.0, 0.42, 1.0])
+        if style == .albumWave {
+            ctx.saveGState()
+            ctx.setAlpha(alpha)
+            albumFill.draw(in: ctx, bounds: bounds, front: frontHeights, back: backHeights, gradient: albumGradient, ripple: albumRipple)
+            ctx.restoreGState()
+        } else {
+            drawVerticalGradient(ctx: ctx, colors: [
+                pal.color(pal.frontTop, alphaScale: alpha),
+                pal.color(pal.frontMid, alphaScale: alpha),
+                pal.color(pal.frontBottom, alphaScale: alpha)
+            ], locations: [0.0, 0.42, 1.0])
+        }
 
-        // 3. Textured crest foam ribbon hugging breaking waves
+        // 3. Only a local audio attack lights up the surface.
         if foam.count == frontHeights.count {
             let maxThick = CGFloat(foamCfg.bandThickness) * (frostBoost ? 1.28 : 1.0)
             let foamPath = makeFoamBandPath(heights: frontHeights, foam: foam, maxThickness: maxThick)
@@ -337,17 +369,18 @@ final class DockWaterView: NSView {
         }
         ctx.restoreGState()
 
-        // 5. Crisp translucent sea-mist crest highlight along the wave profile
+        // 5. Keep a fine, subdued outline on travelling waves, even at their highest point.
         let lineW = max(0.5, CGFloat(foamCfg.crestLineWidth) * (frostBoost ? 1.48 : 1.0))
         let crestPath = makeCrestPath(heights: frontHeights, halfStroke: lineW * 0.5)
         ctx.addPath(crestPath)
-        ctx.setStrokeColor(pal.color(pal.crestStroke, alphaScale: frostBoost ? min(1.0, alpha * 1.25) : alpha))
+        let outlineAlpha = alpha * (style == .clearWater ? 0.68 : 0.48)
+        ctx.setStrokeColor(pal.color(pal.crestStroke, alphaScale: frostBoost ? outlineAlpha * 1.25 : outlineAlpha))
         ctx.setLineWidth(lineW)
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
         ctx.strokePath()
 
-        // 6. Bright foam tufts clinging to the sharpest crests (batched into 2 paths)
+        // 6. White glints stay at the struck bands as the wave moves on.
         if foam.count == frontHeights.count {
             let w = bounds.width
             let h = bounds.height
@@ -377,12 +410,12 @@ final class DockWaterView: NSView {
             }
             if !tuftStrong.isEmpty {
                 ctx.addPath(tuftStrong)
-                ctx.setFillColor(pal.color(pal.foamTuft, alphaScale: alpha * 0.92))
+                ctx.setFillColor(pal.color(pal.foamTuft, alphaScale: alpha * 1.4))
                 ctx.fillPath()
             }
         }
 
-        // 7. Arcing sea-spray droplets thrown off steep crests (batched by alpha bucket)
+        // 7. Droplets from the same local attacks.
         let sprayStrong = CGMutablePath()
         let spraySoft = CGMutablePath()
         for p in particles where !p.isBubble {
@@ -937,7 +970,7 @@ final class DockWaterView: NSView {
         for i in stride(from: count - 1, through: 0, by: -1) {
             let u = CGFloat(i) / CGFloat(count - 1)
             let py = min(h, max(0, CGFloat(heights[i]) * h))
-            let thickness = max(0.35, CGFloat(foam[i]) * maxThickness + (heights[i] > 0.45 ? 1.2 : 0.0))
+            let thickness = CGFloat(foam[i]) * maxThickness
             path.addLine(to: CGPoint(x: u * w, y: max(0, py - thickness)))
         }
         path.closeSubpath()

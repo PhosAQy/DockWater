@@ -10,7 +10,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     private let settings = SettingsStore.shared
     private let visualConfigLoader = VisualConfigLoader()
+    private let turntable = TurntableController()
     private let state = AppStatusModel()
+    private lazy var lyrics = NotchLyricsController { [weak self] status in
+        if self?.state.lyricStatus != status { self?.state.lyricStatus = status }
+    }
     private let updater = UpdaterController()
     private let audioEngine = AudioTapEngine()
     private lazy var dockTracker = DockTracker(settings: settings)
@@ -53,6 +57,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installTrackChangeObservers()
         installPowerAndSleepObservers()
 
+        audioEngine.onOutputChange = { [weak self] uid, name in
+            self?.settings.selectLyricOutput(uid: uid, name: name)
+        }
         audioEngine.onStatusChange = { [weak self] status in
             guard let self else { return }
             self.state.audioStatus = status
@@ -68,6 +75,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         dockTracker.onStateChange = { [weak self] st in
             self?.state.trackingState = st
+        }
+
+        lyrics.onPlaybackChange = { [weak self] in
+            self?.applyFrameRateTier(.active(lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled))
         }
 
         menuOverlay.onMenuVisibilityChanged = { [weak self] open in
@@ -90,6 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         menuOverlay.onToggleEnabled = { [weak self] in
             self?.idleFramesRemaining = 6
+            self?.applyFrameRateTier(.active(lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled))
         }
 
         dockTracker.onUpdate = { [weak self] geom in
@@ -181,9 +193,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        lyrics.stop()
         stopRenderLoop()
         gateTimer?.invalidate()
         menuOverlay.hideAll()
+        turntable.hide()
         dockTracker.stop()
         audioEngine.stop()
         let dc = DistributedNotificationCenter.default()
@@ -212,6 +226,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for name in pauseEvents {
             let token = ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 self?.isScreenAsleep = true
+                self?.lyrics.stop()
+                self?.turntable.hide()
                 self?.displayLink?.isPaused = true
             }
             workspacePowerObservers.append(token)
@@ -294,7 +310,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ]
         for rawName in names {
             let token = dc.addObserver(forName: NSNotification.Name(rawName), object: nil, queue: .main) { [weak self] note in
-                guard let self, self.isUnlocked, self.settings.isEnabled else { return }
+                guard let self, self.isUnlocked, self.settings.dockActive else { return }
                 let info = note.userInfo ?? [:]
                 let state = (info["Player State"] as? String ?? info["state"] as? String ?? "").lowercased()
                 if !state.isEmpty && !state.contains("play") {
@@ -340,12 +356,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showPermissionGate(autoProbeAudioIfAXGranted: Bool) {
+        lyrics.stop()
         isUnlocked = false
         wasEnabled = false
         pendingPourStyle = nil
         stopRenderLoop()
         menuOverlay.hideAll()
         windowController.hide()
+        turntable.hide()
         statusBarController?.closePopover()
 
         gateModel.axGranted = AXIsProcessTrusted()
@@ -462,6 +480,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        let albumMode = settings.selectedStyle == .albumWave && settings.isPoweredOn
+        lyrics.tick(now: now, enabled: settings.lyricsActive, albumMode: albumMode, offsetMS: settings.lyricOffsetMS)
         dockTracker.tick(now: now)
         visualConfigLoader.tick(now: now)
 
@@ -476,13 +496,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
 
         let isMenuOpen = menuOverlay.isMenuOpen
+        let turntableMoving = turntable.update(
+            dock: dockFrameNow, visible: settings.dockActive && displayedStyle == .albumWave
+                && settings.selectedStyle == .albumWave && !isDockHiddenNow && !isMenuOpen,
+            track: lyrics.albumTrack, cover: lyrics.albumArtwork.cover, direction: lyrics.navigation.direction,
+            preparingPlay: lyrics.preparingPlay, now: now)
+        if lyrics.preparingPlay { lyrics.releasePlayIfReady(now: now, ready: turntable.readyForPlayback) }
+        // Continue tracking playback and the Dock, but skip colour sampling,
+        // FFT and drawing entirely until the Dock reappears.
+        if isDockHiddenNow && settings.dockActive && !isMenuOpen {
+            applyFrameRateTier(.sleepingOrHidden)
+            lastIdleWasVisible = false
+            return
+        }
+        simulation.albumDrive = albumMode && displayedStyle == .albumWave ? lyrics.albumDrive : nil
+        if turntable.landed { simulation.triggerNeedleDrop() }
+        let water = windowController.waterView
+        let changingColor = settings.dockActive && albumMode && !turntable.awaitingDrop && lyrics.albumArtwork.cover != nil
+            && water.updateAlbum(lyrics.albumArtwork.gradient, landed: turntable.landed, now: now)
+        if isMenuOpen { menuOverlay.previewWaterView.albumGradient = water.albumGradient }
         let effectiveTargetStyle = menuOverlay.activePreviewStyle ?? settings.selectedStyle
         audioEngine.enablePianoAnalysis = (displayedStyle == .piano || effectiveTargetStyle == .piano)
         audioEngine.pianoMode = settings.pianoMode
         audioEngine.pianoVocalCut = settings.pianoVocalCut
-        let snap = audioEngine.snapshot(dt: dt, demoMode: settings.demoMode)
+        // The existing water simulation still finishes its residual motion
+        // on pause. No need to run the audio analysis to feed it zeroes.
+        let paused = simulation.albumDrive == 0 && !settings.demoMode
+        let skipAudio = !settings.dockActive || (!isMenuOpen && paused)
+        let snap: AudioSnapshot = skipAudio ? .silence : audioEngine.snapshot(dt: dt, demoMode: settings.demoMode)
 
-        if !settings.isEnabled {
+        if !settings.dockActive {
             wasEnabled = false
             pendingPourStyle = nil
             // Keep original smooth fade-out when turned off, then idle at ultra-low heartbeat.
@@ -540,13 +583,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        // Skip simulation and drawing while Dock is auto-hidden; wake immediately when it reappears.
-        if isDockHiddenNow && wasEnabled && pendingPourStyle == nil && settings.selectedStyle == displayedStyle && !isMenuOpen {
-            applyFrameRateTier(.sleepingOrHidden)
-            lastIdleWasVisible = false
-            return
-        }
-
         var forceFadeOut = false
         if isMenuOpen {
             // Game-menu preview mode: switch instantaneously on hover/click with zero fade delay.
@@ -588,7 +624,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let pointer = isMenuOpen ? PointerInteraction() : currentPointerInteraction(dt: dt)
-        let isActivelyDriven = isMenuOpen || !snap.isSilent || forceFadeOut || pointer.active || pendingPourStyle != nil || simulation.visibility < 0.995 || simulation.hasActiveMotion
+        let isActivelyDriven = isMenuOpen || changingColor || !snap.isSilent || forceFadeOut || pointer.active || pendingPourStyle != nil || simulation.visibility < 0.995 || simulation.hasActiveMotion
         let dockFrame = dockFrameNow
         let needsStaticRedraw = !lastIdleWasVisible
             || lastIdleFrame != dockFrame
@@ -599,6 +635,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             idleFramesRemaining = isActivelyDriven ? 4 : max(0, idleFramesRemaining - 1)
             applyFrameRateTier(.active(lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled))
             simulation.step(audio: snap, settings: settings, config: visualConfigLoader.current, style: displayedStyle, forceFadeOut: forceFadeOut, pointer: pointer, dt: dt)
+            water.advanceAlbumRipple(to: simulation.albumDrive != nil ? simulation.rippleFront : nil)
             windowController.updateFrame(
                 frontHeights: simulation.frontHeights,
                 backHeights: simulation.backHeights,
@@ -650,8 +687,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 enabled: true
             )
         } else {
-            // Truly calm/silent with settled surface: drop to ~10 Hz heartbeat and skip redraws completely.
-            applyFrameRateTier(.idle)
+            // The record can move while the water remains completely still.
+            applyFrameRateTier(turntableMoving ? .active(lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled) : .idle)
         }
     }
 }

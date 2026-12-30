@@ -5,6 +5,11 @@ import Accelerate
 import os
 
 struct AudioSnapshot {
+    private static let zeros = [Float](repeating: 0, count: AudioTapEngine.bandCount)
+    static let silence = AudioSnapshot(energyL: 0, energyR: 0, holdL: 0, holdR: 0,
+                                       agitationL: 0, agitationR: 0, peak: 0, rawRMS: 0,
+                                       bandsL: zeros, bandsR: zeros, isSilent: true)
+
     let energyL: Float
     let energyR: Float
     let holdL: Float
@@ -89,7 +94,7 @@ final class AudioTapEngine {
     private var ringL = [Float](repeating: 0, count: ringSize)
     private var ringR = [Float](repeating: 0, count: ringSize)
     private var writeIndex: Int = 0
-    private var hasReceivedSamples = false
+    private var lastInputTime: UInt64 = 0
 
     // FFT scratch buffers (used only on analysis thread).
     private let log2n = vDSP_Length(11) // 2^11 = 2048
@@ -162,6 +167,7 @@ final class AudioTapEngine {
     private(set) var hasDetectedNonZeroAudio: Bool = false
 
     var onStatusChange: ((AudioTapStatus) -> Void)?
+    var onOutputChange: ((String?, String?) -> Void)?
     private(set) var status: AudioTapStatus = .idle {
         didSet {
             if status != oldValue {
@@ -237,7 +243,7 @@ final class AudioTapEngine {
         }
     }
 
-    private func getDefaultOutputDeviceUID() -> String? {
+    private func defaultOutput() -> (uid: String, name: String)? {
         var deviceID = AudioObjectID(kAudioObjectUnknown)
         var size = UInt32(MemoryLayout<AudioObjectID>.size)
         var addr = AudioObjectPropertyAddress(
@@ -257,18 +263,17 @@ final class AudioTapEngine {
             return nil
         }
 
-        var uid: Unmanaged<CFString>?
-        var uidSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-        var uidAddr = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyDeviceUID,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        let err2 = AudioObjectGetPropertyData(deviceID, &uidAddr, 0, nil, &uidSize, &uid)
-        guard err2 == noErr, let cfUID = uid?.takeRetainedValue() else {
-            return nil
+        func string(_ selector: AudioObjectPropertySelector) -> String? {
+            var result: Unmanaged<CFString>?
+            var bytes = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            var address = addr
+            address.mSelector = selector
+            guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &bytes, &result) == noErr,
+                  let value = result?.takeRetainedValue() else { return nil }
+            return value as String
         }
-        return cfUID as String
+        guard let uid = string(kAudioDevicePropertyDeviceUID) else { return nil }
+        return (uid, string(kAudioObjectPropertyName) ?? "当前输出设备")
     }
 
     private func queryTapFormat(_ tap: AudioObjectID) -> AudioStreamBasicDescription? {
@@ -286,7 +291,11 @@ final class AudioTapEngine {
     private func restartTapOnQueue() {
         teardownOnQueue()
 
-        guard let outputUID = getDefaultOutputDeviceUID() else {
+        let output = defaultOutput()
+        DispatchQueue.main.async { [weak self] in
+            self?.onOutputChange?(output?.uid, output?.name)
+        }
+        guard let outputUID = output?.uid else {
             status = .error("未找到输出设备")
             return
         }
@@ -389,7 +398,7 @@ final class AudioTapEngine {
                 ringR[writeIndex] = pR[i]
                 writeIndex = (writeIndex + 1) % cap
             }
-            if frames > 0 { hasReceivedSamples = true }
+            if frames > 0 { lastInputTime = DispatchTime.now().uptimeNanoseconds }
         } else if let raw = abl[0].mData {
             let channels = max(1, Int(abl[0].mNumberChannels))
             let totalSamples = Int(abl[0].mDataByteSize) / MemoryLayout<Float>.size
@@ -409,7 +418,7 @@ final class AudioTapEngine {
                     writeIndex = (writeIndex + 1) % cap
                 }
             }
-            if frames > 0 { hasReceivedSamples = true }
+            if frames > 0 { lastInputTime = DispatchTime.now().uptimeNanoseconds }
         }
     }
 
@@ -510,10 +519,11 @@ final class AudioTapEngine {
         }
 
         let wantPiano = enablePianoAnalysis
-        var localHasSamples = false
         os_unfair_lock_lock(&lock)
-        if hasReceivedSamples {
-            localHasSamples = true
+        // Some output devices stop delivering callbacks on pause. Never keep
+        // analysing the last non-silent buffer when that happens.
+        let fresh = lastInputTime != 0 && DispatchTime.now().uptimeNanoseconds - lastInputTime < 180_000_000
+        if fresh {
             let cap = Self.ringSize
             let start = (writeIndex - Self.fftSize + cap) % cap
             for i in 0..<Self.fftSize {
@@ -534,21 +544,7 @@ final class AudioTapEngine {
         }
         os_unfair_lock_unlock(&lock)
 
-        if !localHasSamples {
-            return AudioSnapshot(
-                energyL: 0,
-                energyR: 0,
-                holdL: 0,
-                holdR: 0,
-                agitationL: 0,
-                agitationR: 0,
-                peak: 0,
-                rawRMS: 0,
-                bandsL: smoothBandsL.map { _ in 0 },
-                bandsR: smoothBandsR.map { _ in 0 },
-                isSilent: true
-            )
-        }
+        guard fresh else { return .silence }
 
         var rmsL: Float = 0
         var rmsR: Float = 0
@@ -563,6 +559,7 @@ final class AudioTapEngine {
         let isFrameSilent = rawPeak < silenceThreshold
         if isFrameSilent {
             silentFrames = min(silentFrames + 1, 240)
+            if silentFrames > 75 && !wantPiano { return .silence }
         } else {
             silentFrames = 0
         }

@@ -23,8 +23,7 @@ struct PaletteConfig: Codable {
 }
 
 struct PhysicsConfig: Codable {
-    var baseLevelActive: Double = 0.08
-    var baseLevelSilent: Double = 0.03
+    var waterLevel: Double?
     var softCeilingStart: Double = 0.46
     var maxHeight: Double = 0.78
     var peakExponent: Double = 1.15
@@ -45,11 +44,6 @@ struct PhysicsConfig: Codable {
 }
 
 struct FoamConfig: Codable {
-    var sharpnessWeight: Double = 46.0
-    var slopeWeight: Double = 7.5
-    var riseWeight: Double = 22.0
-    var agitationBoost: Double = 0.65
-    var decayPerFrame: Double = 0.955
     var bandThickness: Double = 12.0
     var tuftThreshold: Double = 0.14
     var tuftSize: Double = 2.6

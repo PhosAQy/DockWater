@@ -20,35 +20,44 @@ struct ControlPopoverView: View {
         VStack(alignment: .leading, spacing: 12) {
             // Header
             HStack {
-                HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text("DockWater")
                         .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
                     Text(appVersion)
                         .font(.system(size: 10).monospacedDigit())
-                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Toggle("", isOn: $settings.isEnabled)
-                    .labelsHidden()
+                Toggle("总开关", isOn: $settings.isPoweredOn)
                     .toggleStyle(.switch)
                     .controlSize(.small)
+                    .font(.system(size: 11))
+                    .help("一起关闭 Dock 动效和歌词，再次开启时恢复原来的选择")
             }
 
             Divider()
 
-            // Style selector (2x2 fluids/sand + full-width 88-key piano card)
+            // Water styles share the first row.
             VStack(alignment: .leading, spacing: 7) {
-                Text("样式")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
+                HStack {
+                    Text("样式")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Toggle("Dock 动效", isOn: $settings.wantsDockEffects)
+                        .font(.system(size: 11))
+                }
 
-                let gridStyles: [VisualStyle] = [.clearWater, .ocean, .honey, .dune]
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                    ForEach(gridStyles) { style in
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                    ForEach(VisualStyle.allCases) { style in
                         let isSelected = (settings.selectedStyle == style)
                         let tint: Color = {
                             switch style {
                             case .clearWater: return Color(red: 0.56, green: 0.66, blue: 0.78)
+                            case .albumWave: return Color(red: 0.60, green: 0.36, blue: 0.95)
                             case .ocean: return Color(red: 0.08, green: 0.52, blue: 0.96)
                             case .honey: return Color(red: 0.90, green: 0.66, blue: 0.12)
                             case .dune: return Color(red: 0.74, green: 0.58, blue: 0.40)
@@ -59,9 +68,14 @@ struct ControlPopoverView: View {
                             settings.selectedStyle = style
                         } label: {
                             VStack(spacing: 6) {
-                                Image(systemName: style.symbolName)
-                                    .font(.system(size: 15, weight: .medium))
-                                    .foregroundStyle(isSelected ? tint : .secondary)
+                                if style == .piano {
+                                    MiniPianoSwatch(selected: isSelected, accent: tint)
+                                } else {
+                                    Image(systemName: style.symbolName)
+                                        .font(.system(size: 15, weight: .medium))
+                                        .foregroundStyle(isSelected ? tint : .secondary)
+                                        .frame(height: 18)
+                                }
                                 Text(style.displayName)
                                     .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
                                     .foregroundStyle(isSelected ? .primary : .secondary)
@@ -81,39 +95,13 @@ struct ControlPopoverView: View {
                     }
                 }
 
-                // Full-width 88-key Piano card
-                let pianoSelected = (settings.selectedStyle == .piano)
-                let pianoTint = Color(red: 0.88, green: 0.64, blue: 0.22)
-                Button {
-                    settings.selectedStyle = .piano
-                } label: {
-                    HStack(spacing: 10) {
-                        MiniPianoSwatch(selected: pianoSelected, accent: pianoTint)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("钢琴")
-                                .font(.system(size: 12, weight: pianoSelected ? .semibold : .regular))
-                                .foregroundStyle(pianoSelected ? .primary : .secondary)
-                            Text(settings.pianoMode == .rhythm ? "88 键频谱律动" : "88 键实音点亮")
-                                .font(.system(size: 9.5))
-                                .foregroundStyle(.tertiary)
-                        }
-                        Spacer()
-                    }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(pianoSelected ? pianoTint.opacity(0.16) : Color.secondary.opacity(0.06))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(pianoSelected ? pianoTint.opacity(0.58) : Color.secondary.opacity(0.14), lineWidth: pianoSelected ? 1.2 : 0.7)
-                    )
+                if settings.selectedStyle == .albumWave {
+                    Text("唱片默认半露 · 悬停展开，暂停抬针")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain)
 
-                if pianoSelected {
+                if settings.selectedStyle == .piano {
                     HStack(spacing: 8) {
                         Picker("", selection: $settings.pianoMode) {
                             ForEach(PianoMode.allCases) { m in
@@ -133,8 +121,12 @@ struct ControlPopoverView: View {
                     .padding(.horizontal, 2)
                 }
             }
+            .disabled(settings.effectsSuspended)
 
             Divider()
+
+            LyricSettingsView(settings: settings, state: state)
+                .disabled(settings.effectsSuspended)
 
             // Utility action row: visually distinct from the style cards above
             HStack {
@@ -183,7 +175,71 @@ struct ControlPopoverView: View {
     }
 }
 
+struct LyricSettingsView: View {
+    @ObservedObject var settings: SettingsStore
+    @ObservedObject var state: AppStatusModel
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                Toggle("刘海左侧歌词", isOn: $settings.wantsLyrics)
+                    .help("悬停歌词可控制网易云音乐。仅向网易云发送歌曲编号。")
+                Spacer()
+                Button {
+                    expanded.toggle()
+                } label: {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 22, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(expanded ? "收起歌词设置" : "展开歌词设置")
+                .help("歌词设置")
+            }
+            if expanded {
+                if settings.lyricsActive {
+                    Text(state.lyricStatus)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Label(settings.lyricOutputName ?? "等待输出设备", systemImage: "speaker.wave.2")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                HStack(spacing: 4) {
+                    Button("提前 50 ms") { settings.setLyricOffset(offset + 50) }
+                        .disabled(offset >= SettingsStore.lyricOffsetLimit)
+                    Text(offset > 0 ? "+\(offset) ms" : "\(offset) ms")
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .frame(maxWidth: .infinity)
+                        .lineLimit(1)
+                    Button("延后 50 ms") { settings.setLyricOffset(offset - 50) }
+                        .disabled(offset <= -SettingsStore.lyricOffsetLimit)
+                }
+                .controlSize(.mini)
+                .disabled(settings.lyricOutputName == nil)
+                HStack {
+                    Text("按输出设备自动保存")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("重置") { settings.setLyricOffset(0) }
+                        .buttonStyle(.link)
+                        .disabled(offset == 0)
+                        .help("恢复此设备的默认同步")
+                }
+                .font(.system(size: 10))
+            }
+        }
+        .font(.system(size: 11))
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var offset: Int { settings.lyricOffsetMS }
+}
+
 final class AppStatusModel: ObservableObject {
+    @Published var lyricStatus = "等待网易云音乐播放"
     @Published var audioStatus: AudioTapStatus = .idle
     @Published var trackingState: DockTrackingState = .needsPermission
     @Published var dockSizeText: String = "—"

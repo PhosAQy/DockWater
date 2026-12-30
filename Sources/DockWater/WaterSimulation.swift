@@ -60,19 +60,30 @@ final class WaterSimulation {
     private var backVel: [Float]
     private var leftDelta: [Float]
     private var rightDelta: [Float]
+    private var pressMasks: [Float]
     private var sandBins = [Float](repeating: 0, count: 200)
     private var prevSandEnergy = [Float](repeating: 0, count: 200)
     // Pre-allocated scratch buffers to avoid per-frame heap allocations at 60–120 FPS.
     private var mergedCols = [Float](repeating: 0, count: 200)
     private var spectrumOut = [Float](repeating: 0, count: 200)
+    private var bandEnvelope: [Float]
+    private var splashStrength: [Float]
     private var sandLevelBuf = [Float](repeating: 0, count: 200)
     private var sandKickBuf = [Float](repeating: 0, count: 200)
     private var smoothCentroid: Float = 0.35
     private var shimmerPhase: Float = 0
+    private(set) var albumIntensity: Float = 0
+    // nil for audio-only input, 0...1 for a timed recording.
+    var albumDrive: Float?
+    private var albumGain: Float = 1
+    private var albumAccent: Float = 1
+    private var albumPhase: Float = 0
+    private var beatDensity: Float = 0
     private var pourElapsed: Float = 10.0
     private var pourDuration: Float = 1.75
     // Subtle interactive physics: track-change swell & bass-hit horizontal ripples
     private var trackWavePos: Float = -1.0
+    var rippleFront: Float? { trackWavePos >= -0.15 ? trackWavePos : nil }
     private var bassRipples: [BassRipple] = []
     private var smoothBass: Float = 0.12
     private var bassRippleCooldown: Float = 0.0
@@ -100,6 +111,9 @@ final class WaterSimulation {
         backVel = [Float](repeating: 0, count: columnCount)
         leftDelta = [Float](repeating: 0, count: columnCount)
         rightDelta = [Float](repeating: 0, count: columnCount)
+        pressMasks = [Float](repeating: 0, count: columnCount)
+        bandEnvelope = [Float](repeating: 0, count: columnCount)
+        splashStrength = [Float](repeating: 0, count: columnCount)
         particles.reserveCapacity(maxParticles)
         initSandBed()
     }
@@ -155,6 +169,10 @@ final class WaterSimulation {
             }
             return false
         }
+        if lastStyle == .albumWave {
+            if albumIntensity > 0.001 { return true }
+            if let drive = albumDrive, drive > 0, drive < 1 { return true }
+        }
         if trackWavePos >= -0.15 { return true }
         if !bassRipples.isEmpty { return true }
         if pointerDepth > 0.004 { return true }
@@ -179,7 +197,10 @@ final class WaterSimulation {
 
         let bandCount = min(audio.bandsL.count, audio.bandsR.count)
         guard !audio.isSilent && bandCount > 1 else {
-            for i in 0..<count { spectrumOut[i] = 0 }
+            for i in 0..<count {
+                mergedCols[i] = 0
+                spectrumOut[i] = 0
+            }
             return SpectrumSummary(
                 energy: energy,
                 hold: hold,
@@ -238,6 +259,9 @@ final class WaterSimulation {
     }
 
     func triggerPourIn(style: VisualStyle) {
+        albumIntensity = 0
+        albumGain = albumDrive ?? 1
+        beatDensity = 0
         pourElapsed = 0
         pourDuration = (style == .honey) ? 2.65 : (style == .piano ? 0.85 : 2.15)
         lastStyle = style
@@ -252,6 +276,7 @@ final class WaterSimulation {
             frontVel[i] = 0
             backVel[i] = 0
             foam[i] = 0
+            bandEnvelope[i] = 0
             sandBins[i] = 0.002
             prevSandEnergy[i] = 0
         }
@@ -260,14 +285,26 @@ final class WaterSimulation {
     }
 
     func triggerTrackChangeSwell() {
-        trackWavePos = -0.06
+        if albumDrive == nil { trackWavePos = -0.06 }
+    }
+
+    func triggerNeedleDrop() {
+        trackWavePos = 0
+        trackGapCooldown = 2.2
     }
 
     func step(audio: AudioSnapshot, settings: SettingsStore, config: VisualConfig, style: VisualStyle, forceFadeOut: Bool = false, pointer: PointerInteraction = PointerInteraction(), dt: Float) {
         if style != lastStyle {
+            let switchingWater = lastStyle.isWater && style.isWater
+            albumIntensity = 0
+            albumGain = albumDrive ?? 1
+            beatDensity = 0
             lastStyle = style
             particles.removeAll(keepingCapacity: true)
-            for i in 0..<columnCount { foam[i] *= 0.25 }
+            for i in 0..<columnCount {
+                foam[i] = 0
+                if !switchingWater { bandEnvelope[i] = 0 }
+            }
             if style == .dune && pourElapsed >= pourDuration {
                 initSandBed()
             }
@@ -301,21 +338,35 @@ final class WaterSimulation {
             quietGapDuration += clampedDT
         }
 
+        // Automatic audio gain can make a quiet voice as prominent as a drum.
+        // Use the uncompressed level to keep soft passages small in album mode.
+        if style == .albumWave {
+            let x = min(1, max(0, (audio.rawRMS - 0.018) / 0.108))
+            albumAccent = 0.10 + 0.90 * x * x * (3 - 2 * x)
+        }
+
         // Detect crisp low-frequency bass transient (40–130 Hz) and emit a clearly visible horizontal ripple.
         if bassRippleCooldown > 0 {
             bassRippleCooldown = max(0, bassRippleCooldown - clampedDT)
         }
-        let bassCount = min(7, min(audio.bandsL.count, audio.bandsR.count))
+        let bandCount = min(audio.bandsL.count, audio.bandsR.count)
+        let bassCount = min(7, bandCount)
         var bassEnergy: Float = 0
+        var bassOrigin: Float = 0.10
         if !audio.isSilent && bassCount > 0 {
             var sum: Float = 0
             var peakB: Float = 0
+            var strongest: Float = 0
             for b in 0..<bassCount {
                 let l = audio.bandsL[b]
                 let r = audio.bandsR[b]
                 let v = max(l, r) * 0.6 + (l + r) * 0.2
                 sum += v
                 if b < 5 && v > peakB { peakB = v }
+                if style.isWater && v > strongest {
+                    strongest = v
+                    bassOrigin = max(3 / Float(columnCount - 1), Float(b) / Float(max(1, bandCount - 1)))
+                }
             }
             let avgB = sum / Float(bassCount)
             bassEnergy = max(avgB, peakB * 0.85)
@@ -323,12 +374,14 @@ final class WaterSimulation {
         let bassDelta = bassEnergy - smoothBass
         let bassRate: Float = bassEnergy > smoothBass ? 0.045 : 0.065
         smoothBass += bassDelta * min(1.0, bassRate * dtScale)
-        if !audio.isSilent && !forceFadeOut && pourElapsed >= pourDuration && bassRippleCooldown <= 0 && bassEnergy > 0.24 && bassDelta > 0.075 {
-            let strength = min(1.0, max(0.55, bassDelta / 0.18))
-            bassRipples.append(BassRipple(centerU: 0.10, age: 0, strength: strength))
+        if !audio.isSilent && !forceFadeOut && pourElapsed >= pourDuration && bassRippleCooldown <= 0
+            && bassEnergy > 0.24 && bassDelta > 0.075 && (style != .albumWave || albumDrive != 0) {
+            let strength = min(1.0, max(0.55, bassDelta / 0.18)) * (style == .albumWave ? albumAccent : 1)
+            bassRipples.append(BassRipple(centerU: bassOrigin, age: 0, strength: strength))
             if bassRipples.count > 3 {
                 bassRipples.removeFirst()
             }
+            if style == .albumWave { beatDensity = min(1, beatDensity + strength * 0.32) }
             bassRippleCooldown = 0.28
         }
         if !bassRipples.isEmpty {
@@ -361,7 +414,7 @@ final class WaterSimulation {
             visRate = 0.095
         } else {
             switch style {
-            case .clearWater, .ocean: visRate = targetVis > visibility ? 0.18 : 0.032
+            case .clearWater, .ocean, .albumWave: visRate = targetVis > visibility ? 0.18 : 0.032
             case .honey:              visRate = targetVis > visibility ? 0.14 : 0.025
             case .dune:               visRate = targetVis > visibility ? 0.18 : 0.028
             case .piano:              visRate = targetVis > visibility ? 0.22 : 0.032
@@ -709,26 +762,130 @@ final class WaterSimulation {
         }
     }
 
-    // MARK: - Fluids (Ocean Wave & Golden Honey)
+    // MARK: - Fluids
+
+    /// The view joins adjacent samples with straight lines, so the two end samples
+    /// each cover half a column. Redistribute displaced water over the free surface
+    /// and remove the net vertical velocity, keeping local wave momentum intact.
+    private func balanceWater(_ heights: inout [Float], velocity: inout [Float],
+                              level: Float, floor: Float, ceiling: Float, front: [Float]? = nil) {
+        let last = columnCount - 1
+        var residual: Float = 0
+        var momentum: Float = 0
+        var freeWidth: Float = 0
+        for i in heights.indices {
+            let width: Float = (i == 0 || i == last) ? 0.5 : 1
+            // The rear layer shades the water without filling in foreground troughs.
+            heights[i] = min(front?[i] ?? ceiling, max(floor, heights[i]))
+            residual += width * (level - heights[i])
+            momentum += width * velocity[i]
+            freeWidth += width * (1 - pressMasks[i])
+        }
+
+        guard freeWidth > 0 else { return }
+        let drift = momentum / freeWidth
+
+        // A column that reaches a bound cannot take any more of this correction.
+        // Only split the remainder between columns that still have room.
+        // Each additional pass fixes at least one more column at its limit.
+        for _ in heights.indices {
+            guard abs(residual) > 0.0001 && freeWidth > 0 else { break }
+            let shift = residual / freeWidth
+            freeWidth = 0
+            for i in heights.indices {
+                let upper = front?[i] ?? ceiling
+                let weight = 1 - pressMasks[i]
+                let proposed = heights[i] + shift * weight
+                let h = min(upper, max(floor, proposed))
+                let width: Float = (i == 0 || i == last) ? 0.5 : 1
+                residual -= width * (h - heights[i])
+                let hasRoom = shift > 0 ? h < upper : h > floor
+                if hasRoom { freeWidth += width * weight }
+                heights[i] = h
+            }
+        }
+        for i in heights.indices {
+            velocity[i] -= drift * (1 - pressMasks[i])
+            if heights[i] <= floor { velocity[i] = max(0, velocity[i]) }
+            if heights[i] >= (front?[i] ?? ceiling) { velocity[i] = min(0, velocity[i]) }
+        }
+    }
+
+    /// Only a rising local peak in the input spectrum can flash or throw droplets.
+    /// Read the bands before centroid smoothing, wave propagation and volume correction.
+    private func updateWaterImpacts(filled: Bool, threshold: Float, gain: Float, dt: Float) {
+        let follow = 1 - exp(-dt / 0.065)
+        let decay = exp(-dt / 0.085)
+        for i in 0..<columnCount {
+            foam[i] *= decay
+            splashStrength[i] = 0
+        }
+        for i in 0..<columnCount {
+            let band = mergedCols[i]
+            let rise = band - bandEnvelope[i]
+            bandEnvelope[i] += rise * follow
+            guard filled, band > 0.08, rise > 0.035,
+                  i == 0 || band > mergedCols[i - 1],
+                  i == columnCount - 1 || band >= mergedCols[i + 1] else { continue }
+
+            // Keep edge hits just inside the rounded ends. A short envelope follows the
+            // struck frequency, never the crest that subsequently travels away from it.
+            let center = min(columnCount - 4, max(3, i))
+            let strength = min(1, (rise - 0.035) * 5.4) * min(1, (band - 0.08) * 4) * gain
+            // Compare against the previous frame before decay. A held note fires once.
+            if strength > threshold && foam[center] <= threshold * decay {
+                splashStrength[center] = strength
+            }
+            for j in max(0, center - 5)...min(columnCount - 1, center + 5) {
+                let x = Float(j - center) / 2.4
+                foam[j] = max(foam[j], strength * exp(-x * x))
+            }
+        }
+    }
+
+    // A section builds over several beats. A single hit still gets its own
+    // immediate flash and travelling ripple, without lifting the whole surface.
+    private func advanceAlbumWave(_ audio: AudioSnapshot, profile: SpectrumSummary, dt: Float) {
+        beatDensity *= exp(-dt / 1.6)
+        let loudness = min(1, sqrt(max(0, audio.rawRMS) / 0.16))
+        let sustained = 0.40 * profile.energy + 0.18 * profile.hold + 0.22 * loudness
+        let activity = sustained + 0.12 * profile.agitation + 0.08 * beatDensity
+        // Smooth late timing data, pauses and seeks without resetting a crest.
+        let drive = albumDrive ?? 1
+        albumGain += (drive - albumGain) * (1 - exp(-dt / 0.18))
+        if abs(albumGain - drive) < 0.001 { albumGain = drive }
+        let energy: Float = audio.isSilent ? 0 : min(1, max(0, (activity - 0.18) / 0.63))
+        // A slow, low swell carries quiet intros and outros. On pause the
+        // existing swell coasts to rest, with no new beats or artificial loop.
+        let breath = 0.88 * drive * (1 - drive)
+        let target = max(breath, energy * albumAccent * drive)
+        let seconds: Float
+        if drive == 0 { seconds = 0.62 }
+        else if drive < 1 || audio.isSilent { seconds = 0.43 }
+        else { seconds = target > albumIntensity ? 1.30 : 0.78 }
+        albumIntensity += (target - albumIntensity) * (1 - exp(-dt / seconds))
+        if albumIntensity < 0.001 && target == 0 { albumIntensity = 0 }
+        // Integrate speed so an abrupt change in rhythm never jumps the crests.
+        albumPhase += dt * (0.95 + 1.65 * albumIntensity + (0.40 + beatDensity) * albumGain)
+        if albumPhase > 4 * .pi { albumPhase -= 4 * .pi }
+    }
 
     private func stepLiquid(audio: AudioSnapshot, settings: SettingsStore, config: VisualConfig, style: VisualStyle, pourT: Float?, pointer: PointerInteraction, dt clampedDT: Float, dtScale: Float) {
         let isHoney = (style == .honey)
+        let isAlbum = style == .albumWave
         let smooth = Float(settings.smoothness)
         let freqW = Float(settings.freqWeight)
         let phys = config.physics
-        let foamCfg = config.foam
         let partCfg = config.particles
 
         let stiffness: Float = isHoney ? 0.082 : (Float(phys.stiffnessBase) - smooth * 0.042)
-        let damping: Float = isHoney ? 0.115 : (Float(phys.dampingBase) + smooth * 0.048)
+        let damping: Float = isHoney ? 0.115 : (Float(phys.dampingBase) + smooth * 0.048 + 0.065)
         let spread: Float = isHoney ? 0.072 : max(0.02, min(0.058, Float(phys.spreadBase) * 0.40 - smooth * 0.020))
-        // Keep resting baseLevel & floorClamp identical during playback and silence
-        // so the waterline never drops a notch when `audio.isSilent` flips after ~1.25s.
-        let baseLevel: Float = isHoney
-            ? 0.135
-            : max(0.13, Float(phys.baseLevelActive))
         let floorClamp: Float = 0.115
         let maxCap: Float = max(0.35, min(1.0, Float(phys.maxHeight)))
+        let baseLevel: Float = isHoney ? 0.135 : min(maxCap - 0.05, max(0.16, Float(phys.waterLevel ?? 0.27)))
+        // Wait until the advancing pour has spanned the Dock before driving waves.
+        let waterFilled = !isHoney && (pourT ?? 1) >= 0.80
         let ceilStart: Float = max(0.20, min(maxCap - 0.08, Float(phys.softCeilingStart) + 0.06))
         let ceilSpan: Float = max(0.05, maxCap - ceilStart)
         let peakExp: Float = isHoney ? 0.94 : max(0.5, Float(phys.peakExponent))
@@ -736,12 +893,20 @@ final class WaterSimulation {
         let agSpeed = Float(phys.agitationSpeed)
         let profile = computeSpectrumProfile(audio: audio, peakExp: peakExp, dtScale: dtScale)
         let localAgitation = profile.agitation
+        if isAlbum { advanceAlbumWave(audio, profile: profile, dt: clampedDT) }
+        let musicGain: Float = isAlbum ? albumGain : 1
+        let rearGain: Float = isAlbum ? musicGain * (0.20 + 0.80 * albumIntensity) : 1
+        let meanBand = isHoney ? 0 : spectrumOut.reduce(0, +) / Float(columnCount)
+        if !isHoney {
+            let impactGain: Float = isAlbum ? (albumDrive == 0 ? 0 : musicGain * albumAccent) : 1
+            updateWaterImpacts(filled: waterFilled, threshold: Float(partCfg.breakThreshold), gain: impactGain, dt: clampedDT)
+        }
 
         for i in 0..<columnCount {
             let u = Float(i) / Float(columnCount - 1)
             let sharpBand = spectrumOut[i]
-            // Pure frequency-driven lift so inactive far edges stay calm and active bands pop unmistakably.
-            let freqLift = sharpBand * (isHoney ? 0.56 : 0.61) * max(0.65, freqW)
+            // Subtract the common lift before the soft ceiling compresses loud passages.
+            let freqLift = (sharpBand - meanBand) * (isHoney ? 0.56 : 0.61) * max(0.65, freqW)
             let localDrive = sharpBand
 
             // Natural gentle rolling wave + subtle surface texture.
@@ -763,9 +928,15 @@ final class WaterSimulation {
                 combined = baseLevel
                     + freqLift
                     + viscousRipple
+            } else if isAlbum {
+                let swell = sin(u * 4 * .pi - albumPhase) + 0.32 * sin(u * 6 * .pi + albumPhase * 0.5)
+                let detail = freqLift + 0.55 * (agitationWave + chop1 + chop2)
+                combined = baseLevel + swell * (0.105 * albumIntensity)
+                    + detail * (0.065 + 0.685 * albumIntensity) * musicGain + foam[i] * 0.14
             } else {
                 combined = baseLevel
                     + freqLift
+                    + foam[i] * 0.14
                     + rollSwell
                     + agitationWave
                     + chop1 + chop2
@@ -786,40 +957,38 @@ final class WaterSimulation {
                 let rg: Float = (ad - ridgeCenter) / (hw * 0.48)
                 if abs(rg) < 2.3 {
                     shoulderLift = exp(-(rg * rg)) * (isHoney ? 0.155 : 0.195) * pointer.proximity
-                    if !isHoney && abs(rg) < 0.85 {
-                        foam[i] = max(foam[i], 0.36 * (1.0 - abs(rg) / 0.85) * pointer.proximity)
-                    }
                 }
             }
+
+            pressMasks[i] = pressMask
 
             // Interactive physics overlays (track-change swell, bass transient shockwave).
             var extraLift: Float = 0
             var waveOverrideFloor: Float = 0
             if pourT == nil {
                 if trackWavePos >= -0.15 {
-                    let td: Float = (u - trackWavePos) / (isHoney ? 0.105 : 0.095)
+                    let td: Float = (u - trackWavePos) / (isHoney ? 0.105 : (isAlbum ? 0.078 : 0.125))
                     let g: Float = exp(-(td * td))
-                    let swell: Float = g * (isHoney ? 0.30 : 0.42)
+                    // A narrower crest and shallow trailing trough mark the stylus contact.
+                    let swell: Float = isAlbum ? (g - 0.55 * exp(-pow(td + 1.45, 2))) * 0.145
+                        : g * (isHoney ? 0.30 : 0.28)
                     extraLift += swell
                     // Guarantee the page-turn roller rises cleanly above whatever music is playing.
-                    waveOverrideFloor = g * (isHoney ? 0.56 : 0.64)
-                    if !isHoney && abs(td) < 0.95 && pressMask < 0.25 {
-                        foam[i] = max(foam[i], 0.88 * (1.0 - abs(td) / 0.95))
-                    }
+                    waveOverrideFloor = g * (isHoney ? 0.56 : (isAlbum ? 0.37 : 0.50))
                 }
                 if !bassRipples.isEmpty {
                     for r in bassRipples {
-                        let radius: Float = r.age * (isHoney ? 0.92 : 1.25)
+                        let radius: Float = r.age * (isHoney ? 0.92 : 1.0)
                         let dist: Float = abs(u - r.centerU) - radius
-                        if abs(dist) < 0.095 {
-                            let phase: Float = (dist / 0.095) * Float.pi
+                        let width: Float = isHoney ? 0.095 : 0.145
+                        if abs(dist) < width {
+                            let phase: Float = (dist / width) * Float.pi
                             let decay: Float = pow(max(0, 1.0 - r.age / 0.95), 0.65)
-                            let amp: Float = (isHoney ? 0.16 : 0.22) * decay * r.strength
-                            let wave: Float = cos(phase) * amp
-                            extraLift += wave
-                            if !isHoney && cos(phase) > 0.15 && pressMask < 0.25 {
-                                foam[i] = max(foam[i], min(0.85, 0.64 * decay * r.strength))
-                            }
+                            let amp: Float = (isHoney ? 0.16 : 0.12 * min(1, r.age / 0.12)) * decay * r.strength
+                            // A crest with equal displaced troughs, joining the surface at zero slope.
+                            let c = cos(phase)
+                            let shape = isHoney ? c : (c + cos(2 * phase)) * 0.5
+                            extraLift += shape * amp * musicGain
                         }
                     }
                 }
@@ -848,8 +1017,8 @@ final class WaterSimulation {
                 let floodProg = max(0, min(1.0, (pt - 0.10) / 0.67))
                 let rightFront: Float = streamX + pow(floodProg, 0.92) * 0.96
                 let leftFront: Float = streamX - min(streamX, floodProg * 0.44)
-                let musicBlend = max(0, min(1.0, (pt - 0.55) / 0.42))
-                let baseFloodLevel: Float = isHoney ? 0.18 : 0.19
+                let musicBlend = max(0, min(1.0, isHoney ? (pt - 0.55) / 0.42 : (pt - 0.80) / 0.20))
+                let baseFloodLevel: Float = isHoney ? 0.18 : baseLevel
 
                 if u > rightFront + 0.015 || u < leftFront - 0.015 {
                     targetFront = 0.002
@@ -865,14 +1034,11 @@ final class WaterSimulation {
                     let flatFlood = (baseFloodLevel * (0.45 + 0.55 * fillDepth) + impactMound + noseBump) * frontTaper
                     let liveHeight = rawTargetFront * frontTaper
                     targetFront = max(0.002, flatFlood * (1.0 - musicBlend) + liveHeight * musicBlend)
-
-                    // Tiny crest foam right along the leading advancing bore wave.
-                    if !isHoney && floodProg > 0.02 && floodProg < 0.97 && behindDist < 0.055 {
-                        foam[i] = max(foam[i], 0.55 * (1.0 - behindDist / 0.055))
-                    }
                 }
             }
-            let pullBase: Float = isHoney ? (pourT != nil ? 0.28 : 0.165) : (pourT != nil ? 0.48 : (0.36 - smooth * 0.14))
+            let pullBase: Float = isHoney
+                ? (pourT != nil ? 0.28 : 0.165)
+                : (pourT != nil ? 0.48 : 0.36 - smooth * 0.14 + foam[i] * 0.14)
             let pull: Float = pressMask > 0.15 ? max(pullBase, 0.58 * pressMask + pullBase * (1.0 - pressMask)) : pullBase
             let fForce = (targetFront - frontHeights[i]) * pull
                 + ((pourT != nil ? targetFront : baseLevel) - frontHeights[i]) * stiffness * 0.14 * (1.0 - pressMask)
@@ -882,10 +1048,10 @@ final class WaterSimulation {
                 frontVel[i] *= (1.0 - 0.55 * pressMask)
             }
 
-            let backWave: Float = audio.isSilent
+            let backWave: Float = audio.isSilent || (!isHoney && !waterFilled)
                 ? 0
                 : sin(u * (isHoney ? 13.0 : 22.0) - shimmerPhase * (isHoney ? 1.55 : 4.0 * agSpeed))
-                    * (isHoney ? (0.018 + 0.022 * localDrive) : (0.020 + 0.042 * localDrive))
+                    * (isHoney ? (0.018 + 0.022 * localDrive) : (0.020 + 0.042 * localDrive)) * rearGain
             var rawBack = (baseLevel * 0.92 + (targetFront - baseLevel) * 0.68 + backWave)
             if pressMask > 0.001 {
                 rawBack = rawBack * (1.0 - pressMask) + 0.078 * pressMask
@@ -941,22 +1107,16 @@ final class WaterSimulation {
         for i in 0..<columnCount {
             var localMinFront = minLiquidFloor
             var localMinBack = minBackFloor
-            // Re-enforce the deep bottom-hugging flat hold-down pocket after lateral spreading.
-            if pourT == nil && pointer.active && pointer.proximity > 0.02 {
-                let u = Float(i) / Float(columnCount - 1)
-                let ad = abs(u - pointer.u)
-                let hw = max(0.028, pointer.halfWidthU)
-                let cg: Float = ad / (hw * 0.66)
-                if cg < 2.6 {
-                    let m = exp(-(cg * cg)) * pointer.proximity
-                    frontHeights[i] = frontHeights[i] * (1.0 - m) + pressedLiquidFloor * m
-                    backHeights[i] = backHeights[i] * (1.0 - m) + pressedBackFloor * m
-                    frontVel[i] *= (1.0 - m)
-                    backVel[i] *= (1.0 - m)
-                    localMinFront = minLiquidFloor * (1.0 - m) + pressedLiquidFloor * m
-                    localMinBack = minBackFloor * (1.0 - m) + pressedBackFloor * m
-                }
+            let m = pressMasks[i]
+            if m > 0 {
+                frontHeights[i] = frontHeights[i] * (1.0 - m) + pressedLiquidFloor * m
+                backHeights[i] = backHeights[i] * (1.0 - m) + pressedBackFloor * m
+                frontVel[i] *= (1.0 - m)
+                backVel[i] *= (1.0 - m)
+                localMinFront = minLiquidFloor * (1.0 - m) + pressedLiquidFloor * m
+                localMinBack = minBackFloor * (1.0 - m) + pressedBackFloor * m
             }
+            if waterFilled { continue }
             if frontHeights[i] >= maxCap {
                 frontHeights[i] = maxCap
                 if frontVel[i] > 0 { frontVel[i] = 0 }
@@ -973,86 +1133,60 @@ final class WaterSimulation {
             }
         }
 
-        // Delicate splash droplets & bubbles where the plumb vertical stream strikes the surface.
-        if let pt = pourT, pt > 0.12 && pt < 0.80 && particles.count < 140 {
-            let streamX: Float = 0.088
-            let impactCol = max(0, min(columnCount - 1, Int(streamX * Float(columnCount - 1))))
-            let surfY = frontHeights[impactCol]
-            let spawnCount = isHoney ? 1 : 2
-            for _ in 0..<spawnCount where nextRandom() < (isHoney ? 0.45 : 0.72) {
-                let isBubble = isHoney || nextRandom() < 0.35
-                let life: Float = isBubble ? (0.55 + nextRandom() * 0.85) : (0.28 + nextRandom() * 0.40)
+        if waterFilled {
+            balanceWater(&frontHeights, velocity: &frontVel, level: baseLevel,
+                         floor: pressedLiquidFloor, ceiling: maxCap)
+            balanceWater(&backHeights, velocity: &backVel, level: baseLevel * 0.92,
+                         floor: pressedBackFloor, ceiling: maxCap, front: frontHeights)
+        }
+
+        if isHoney {
+            if let pt = pourT, pt > 0.12 && pt < 0.80 && particles.count < 140 && nextRandom() < 0.45 {
+                let streamX: Float = 0.088
+                let surfY = frontHeights[Int(streamX * Float(columnCount - 1))]
+                let life = 0.55 + nextRandom() * 0.85
                 particles.append(WaterParticle(
                     x: streamX + (nextRandom() - 0.5) * 0.014,
-                    y: isBubble ? max(0.02, surfY - nextRandom() * 0.08) : min(maxCap, surfY + 0.01),
-                    vx: (nextRandom() - 0.40) * (isBubble ? 0.07 : 0.14),
-                    vy: isBubble ? (0.04 + nextRandom() * 0.08) : (0.22 + nextRandom() * 0.44),
-                    radius: isBubble ? (1.2 + nextRandom() * 1.1) : (0.85 + nextRandom() * 1.15),
-                    life: life,
-                    maxLife: life,
-                    isBubble: isBubble
+                    y: max(0.02, surfY - nextRandom() * 0.08),
+                    vx: (nextRandom() - 0.40) * 0.07,
+                    vy: 0.04 + nextRandom() * 0.08,
+                    radius: 1.2 + nextRandom() * 1.1,
+                    life: life, maxLife: life, isBubble: true
                 ))
             }
-        }
-
-        let effectiveMaxParticles = max(0, min(360, partCfg.maxCount))
-        let foamDecay = pow(max(0.7, min(0.995, Float(foamCfg.decayPerFrame))), dtScale)
-        let foamAgBoost = Float(foamCfg.agitationBoost)
-        for i in 1..<(columnCount - 1) {
-            let u = Float(i) / Float(columnCount - 1)
-            let localAgitation = audio.agitationL * (1.0 - u) + audio.agitationR * u
-            let h = frontHeights[i]
-            let prevH = frontHeights[i - 1]
-            let nextH = frontHeights[i + 1]
-            let sharpness = max(0, h - 0.5 * (prevH + nextH))
-            let slope = abs(nextH - prevH)
-            let rise = max(0, frontVel[i])
-
-            if isHoney {
-                let sheenTarget = audio.isSilent ? 0 : min(1.0, (h * 0.7 + slope * 6.0) * 0.85)
+            for i in 1..<(columnCount - 1) {
+                let slope = abs(frontHeights[i + 1] - frontHeights[i - 1])
+                let sheenTarget = audio.isSilent ? 0 : min(1.0, (frontHeights[i] * 0.7 + slope * 6.0) * 0.85)
                 foam[i] += (sheenTarget - foam[i]) * 0.15
-            } else {
-                let generated = audio.isSilent ? 0 : (
-                    sharpness * Float(foamCfg.sharpnessWeight) +
-                    slope * Float(foamCfg.slopeWeight) +
-                    rise * Float(foamCfg.riseWeight) +
-                    localAgitation * foamAgBoost * max(0, h - baseLevel) * 2.0
-                )
-                let heightBoost: Float = h > 0.24 ? min(1.0, (h - 0.16) * 1.45) : 0.35
-                let targetFoam = min(1.0, generated * heightBoost)
-
-                if targetFoam > foam[i] {
-                    foam[i] += (targetFoam - foam[i]) * 0.55
-                } else {
-                    foam[i] *= foamDecay
-                }
-
-                if !audio.isSilent && particles.count < effectiveMaxParticles {
-                    let breakStrength = sharpness * Float(foamCfg.sharpnessWeight) + rise * Float(foamCfg.riseWeight) + localAgitation * foamAgBoost * 0.65
-                    if breakStrength > Float(partCfg.breakThreshold) && h > 0.22 && h < (maxCap - 0.02) && nextRandom() < min(Float(partCfg.spawnProbability), breakStrength * 0.24) {
-                        let isBubble = nextRandom() < Float(partCfg.bubbleRatio)
-                        let sideSlope = nextH - prevH
-                        let life: Float = isBubble ? (0.45 + nextRandom() * 0.70) : (0.28 + nextRandom() * 0.46)
-                        let sMin = Float(partCfg.sprayRadiusMin)
-                        let sSpan = max(0.1, Float(partCfg.sprayRadiusMax) - sMin)
-                        let bMin = Float(partCfg.bubbleRadiusMin)
-                        let bSpan = max(0.1, Float(partCfg.bubbleRadiusMax) - bMin)
-                        particles.append(WaterParticle(
-                            x: u + (nextRandom() - 0.5) * 0.008,
-                            y: isBubble ? max(floorClamp, h - 0.04 - nextRandom() * 0.14) : min(maxCap - 0.01, h + 0.01),
-                            vx: (-sideSlope * 0.65) + (nextRandom() - 0.5) * 0.065,
-                            vy: isBubble ? (0.05 + nextRandom() * 0.14) : (0.34 + nextRandom() * 0.62 * min(1.3, breakStrength)),
-                            radius: isBubble ? (bMin + nextRandom() * bSpan) : (sMin + nextRandom() * sSpan),
-                            life: life,
-                            maxLife: life,
-                            isBubble: isBubble
-                        ))
-                    }
+            }
+            foam[0] = foam[1] * 0.6
+            foam[columnCount - 1] = foam[columnCount - 2] * 0.6
+        } else {
+            // A compact, mostly vertical burst per new attack, independent of render FPS.
+            let limit = max(0, min(360, partCfg.maxCount))
+            let density = max(0, min(1, Float(partCfg.spawnProbability)))
+            for i in 0..<columnCount where splashStrength[i] > 0 && pressMasks[i] < 0.25 {
+                if particles.count >= limit { break }
+                let hit = splashStrength[i]
+                let u = Float(i) / Float(columnCount - 1)
+                let h = frontHeights[i]
+                let count = min(limit - particles.count, Int((hit * density * 24).rounded()))
+                for j in 0..<count {
+                    let bubble = j >= 2 && nextRandom() < Float(partCfg.bubbleRatio)
+                    let life = bubble ? 0.40 + nextRandom() * 0.32 : 0.24 + nextRandom() * 0.20
+                    let rMin = Float(bubble ? partCfg.bubbleRadiusMin : partCfg.sprayRadiusMin)
+                    let rMax = Float(bubble ? partCfg.bubbleRadiusMax : partCfg.sprayRadiusMax)
+                    particles.append(WaterParticle(
+                        x: u + (nextRandom() - 0.5) * 0.018,
+                        y: bubble ? max(0.02, h - 0.04 - nextRandom() * 0.12) : h + 0.015,
+                        vx: (nextRandom() - 0.5) * 0.09,
+                        vy: bubble ? 0.08 + nextRandom() * 0.12 : 0.55 + hit * (0.45 + nextRandom() * 0.72),
+                        radius: rMin + nextRandom() * max(0, rMax - rMin),
+                        life: life, maxLife: life, isBubble: bubble
+                    ))
                 }
             }
         }
-        foam[0] = foam[1] * 0.6
-        foam[columnCount - 1] = foam[columnCount - 2] * 0.6
 
         if isHoney && !audio.isSilent && particles.count < 62 {
             for _ in 0..<3 where particles.count < 62 {
@@ -1117,14 +1251,17 @@ final class WaterSimulation {
                 p.x += p.vx * clampedDT
                 p.y += p.vy * clampedDT
 
-                let sprayCeiling = min(0.985, maxCap + 0.09)
+                let col = max(0, min(columnCount - 1, Int(p.x * Float(columnCount - 1))))
+                // Keep the initial spray above its rapidly rising source until it separates.
+                if p.maxLife - p.life < 0.065 {
+                    p.y = max(p.y, frontHeights[col] + 0.012)
+                }
+                let sprayCeiling = min(0.985, maxCap + 0.24)
                 if p.y >= sprayCeiling {
                     p.y = sprayCeiling
                     if p.vy > 0 { p.vy = -p.vy * 0.15 }
                 }
-                let col = max(0, min(columnCount - 1, Int(p.x * Float(columnCount - 1))))
                 if p.y < frontHeights[col] - 0.01 && p.vy < 0 {
-                    foam[col] = min(1.0, foam[col] + 0.18)
                     particles.remove(at: idx)
                     idx -= 1
                     continue

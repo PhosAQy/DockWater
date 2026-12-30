@@ -24,8 +24,7 @@
     "spray": [0.995, 1.00, 1.00, 0.95]
   },
   "physics": {
-    "baseLevelActive": 0.13,
-    "baseLevelSilent": 0.13,
+    "waterLevel": 0.27,
     "softCeilingStart": 0.36,
     "maxHeight": 0.66,
     "peakExponent": 1.15,
@@ -45,11 +44,6 @@
     "agitationSpeed": 1.28
   },
   "foam": {
-    "sharpnessWeight": 40.0,
-    "slopeWeight": 5.8,
-    "riseWeight": 20.0,
-    "agitationBoost": 0.34,
-    "decayPerFrame": 0.948,
     "bandThickness": 7.5,
     "tuftThreshold": 0.21,
     "tuftSize": 1.90,
