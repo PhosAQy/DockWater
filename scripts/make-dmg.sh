@@ -82,14 +82,6 @@ fi
 echo "==> Mounting DMG and applying Finder ocean-beach layout..."
 hdiutil attach "${RW_DMG}" -readwrite -noverify -noautoopen -mountpoint "${MOUNT_DIR}" >/dev/null
 
-# Set volume icon to AppIcon.icns
-if [[ -f "${APP_BUNDLE}/Contents/Resources/AppIcon.icns" ]]; then
-  cp "${APP_BUNDLE}/Contents/Resources/AppIcon.icns" "${MOUNT_DIR}/.VolumeIcon.icns"
-  chflags hidden "${MOUNT_DIR}/.VolumeIcon.icns" 2>/dev/null || true
-  SetFile -a V "${MOUNT_DIR}/.VolumeIcon.icns" 2>/dev/null || true
-  SetFile -a C "${MOUNT_DIR}" 2>/dev/null || true
-fi
-
 if [[ "${SKIP_DMG_UI:-0}" != "1" ]]; then
   # Apply crisp 620x440 icon layout while .background is still visible to Finder AppleScript.
   osascript <<EOF || echo "WARN: Finder AppleScript layout skipped (headless environment?)."
@@ -121,7 +113,7 @@ fi
 if [[ -d "${MOUNT_DIR}/.fseventsd" ]]; then
   touch "${MOUNT_DIR}/.fseventsd/no_log" 2>/dev/null || true
 fi
-for hidden_item in ".DS_Store" ".background" ".VolumeIcon.icns" ".fseventsd" ".Trashes"; do
+for hidden_item in ".DS_Store" ".background" ".fseventsd" ".Trashes"; do
   if [[ -e "${MOUNT_DIR}/${hidden_item}" ]]; then
     chflags hidden "${MOUNT_DIR}/${hidden_item}" 2>/dev/null || true
     SetFile -a V "${MOUNT_DIR}/${hidden_item}" 2>/dev/null || true
@@ -131,7 +123,13 @@ chflags hidden "${MOUNT_DIR}/.background/background.tiff" 2>/dev/null || true
 # Flush Finder view before detaching
 osascript -e "tell application \"Finder\" to close window of disk \"${VOL_NAME}\"" 2>/dev/null || true
 
+# Finder can replace the volume icon while saving the window layout.
+cp "${APP_BUNDLE}/Contents/Resources/AppIcon.icns" "${MOUNT_DIR}/.VolumeIcon.icns"
+chflags hidden "${MOUNT_DIR}/.VolumeIcon.icns"
+SetFile -a V "${MOUNT_DIR}/.VolumeIcon.icns"
+SetFile -a C "${MOUNT_DIR}"
 sync
+cmp "${APP_BUNDLE}/Contents/Resources/AppIcon.icns" "${MOUNT_DIR}/.VolumeIcon.icns"
 hdiutil detach "${MOUNT_DIR}" -quiet
 
 echo "==> Compressing final DMG (${DMG_NAME})..."

@@ -277,6 +277,35 @@ enum NetEaseLyrics {
     // locally so the only metadata sent to the lyrics endpoint is its own song ID.
     static func songID(for song: NowPlaying, storage: URL) -> Int64? {
         guard song.bundleIdentifier == NowPlaying.netEaseID, !song.title.isEmpty else { return nil }
+        let durationMS = song.durationMicros / 1000
+        let artist = normalized(song.artist)
+        let album = normalized(song.album ?? "")
+        func matches(_ artists: [[String: Any]], _ albumName: String?) -> Bool {
+            normalized(artists.compactMap { $0["name"] as? String }.joined()) == artist
+                && (album.isEmpty || normalized(albumName ?? "") == album)
+        }
+
+        // The active queue includes streamed songs that never enter dbTrack.
+        // Match the playing metadata, not the list position (shuffle or a stale queue).
+        let queue = storage.appendingPathComponent("file_storage/webdata/file/playingList")
+        var ids = Set<Int64>()
+        if let data = try? Data(contentsOf: queue),
+           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let list = root["list"] as? [Any] {
+            for case let item as [String: Any] in list {
+                guard let track = item["track"] as? [String: Any],
+                      track["name"] as? String == song.title,
+                      let duration = track["duration"] as? Double, abs(duration - durationMS) < 2000,
+                      let artists = track["artists"] as? [[String: Any]],
+                      matches(artists, (track["album"] as? [String: Any])?["name"] as? String),
+                      let id = Int64(track["id"] as? String ?? "") ?? track["id"] as? Int64,
+                      id > 0 else { continue }
+                ids.insert(id)
+            }
+            // A partial database must not break a tie between different recordings.
+            if !ids.isEmpty { return ids.count == 1 ? ids.first : nil }
+        }
+
         var db: OpaquePointer?
         let path = storage.appendingPathComponent("sqlite_storage.sqlite3").path
         defer { sqlite3_close(db) }
@@ -290,15 +319,11 @@ enum NetEaseLyrics {
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return nil }
         defer { sqlite3_finalize(statement) }
         sqlite3_bind_text(statement, 1, song.title, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
-        sqlite3_bind_double(statement, 2, song.durationMicros / 1000)
-        let artist = normalized(song.artist)
-        var ids = Set<Int64>()
+        sqlite3_bind_double(statement, 2, durationMS)
         while sqlite3_step(statement) == SQLITE_ROW {
             guard let raw = sqlite3_column_text(statement, 1),
                   let artists = try? JSONSerialization.jsonObject(with: Data(String(cString: raw).utf8)) as? [[String: Any]],
-                  normalized(artists.compactMap { $0["name"] as? String }.joined()) == artist else { continue }
-            if let album = song.album, !album.isEmpty, let rawAlbum = sqlite3_column_text(statement, 2),
-               normalized(String(cString: rawAlbum)) != normalized(album) { continue }
+                  matches(artists, sqlite3_column_text(statement, 2).map { String(cString: $0) }) else { continue }
             let id = sqlite3_column_int64(statement, 0)
             if id > 0 { ids.insert(id) }
         }

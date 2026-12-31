@@ -1,10 +1,12 @@
 import AppKit
 import QuartzCore
 import IOKit.hidsystem
+import SQLite3
 
 @main
 enum VerifyLyrics {
     @MainActor static func main() throws {
+        try verifySongLookup()
         let lyrics = TimedLyrics("""
         [ar:测试]
         [offset:+100]
@@ -166,6 +168,54 @@ enum VerifyLyrics {
             verifyMotion()
             verifyPlaybackBar()
         }
+    }
+
+    private static func verifySongLookup() throws {
+        let files = FileManager.default
+        let storage = files.temporaryDirectory.appendingPathComponent("DockWater-lookup-\(UUID())")
+        let queue = storage.appendingPathComponent("file_storage/webdata/file/playingList")
+        try files.createDirectory(at: queue.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: storage) }
+        func lookup(_ bundle: String = NowPlaying.netEaseID) -> Int64? {
+            let song = NowPlaying(bundleIdentifier: bundle, title: "测试", artist: "A / B", album: "专辑",
+                                  durationMicros: 238_190_312, elapsedTimeMicros: 0, timestampEpochMicros: 0,
+                                  playbackRate: 1, playing: true)
+            return NetEaseLyrics.songID(for: song, storage: storage)
+        }
+        func entry(_ id: Any, title: String = "测试", artist: String = "a",
+                   album: String = "专辑", duration: Int = 238143) -> [String: Any] {
+            ["track": ["id": id, "name": title, "artists": [["name": artist], ["name": "B"]],
+                       "album": ["name": album], "duration": duration]]
+        }
+        func write(_ entries: [Any]) throws {
+            try JSONSerialization.data(withJSONObject: ["list": entries]).write(to: queue)
+        }
+        precondition(lookup() == nil)
+        try write([NSNull(), entry("1", title: "别的歌"), entry("2", artist: "C"),
+                   entry("3", album: "现场"), entry("4", duration: 241000), entry("0"),
+                   entry("bad"), entry("3400000001"), entry(3400000001)])
+        precondition(lookup() == 3400000001 && lookup("other.player") == nil)
+
+        var db: OpaquePointer?
+        let path = storage.appendingPathComponent("sqlite_storage.sqlite3").path
+        let opened = sqlite3_open(path, &db)
+        defer { sqlite3_close(db) }
+        precondition(opened == SQLITE_OK)
+        let sql = """
+            CREATE TABLE dbTrack (id TEXT PRIMARY KEY, jsonStr TEXT);
+            INSERT INTO dbTrack VALUES ('42', '{"name":"测试","artists":[{"name":"A"},{"name":"B"}],"album":{"name":"专辑"},"duration":238143}');
+            """
+        let created = sqlite3_exec(db, sql, nil, nil, nil)
+        precondition(created == SQLITE_OK && lookup() == 3400000001)
+        try write([entry("42"), entry("43")])
+        precondition(lookup() == nil) // A partial cache cannot disambiguate the queue.
+        try write([entry("7", title: "别的歌")])
+        precondition(lookup() == 42)
+        try Data("{".utf8).write(to: queue)
+        precondition(lookup() == 42)
+        try files.removeItem(at: queue)
+        precondition(lookup() == 42)
+        print("OK NetEase queue priority, track identity, duplicate IDs, ambiguity and local database fallback")
     }
 
     private static func verifyMasterPower() {

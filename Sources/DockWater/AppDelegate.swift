@@ -13,7 +13,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let turntable = TurntableController()
     private let state = AppStatusModel()
     private lazy var lyrics = NotchLyricsController { [weak self] status in
-        if self?.state.lyricStatus != status { self?.state.lyricStatus = status }
+        guard let self, self.state.lyricStatus != status else { return }
+        self.state.lyricStatus = status
+        NSLog("DockWater lyric status: %@", status)
     }
     private let updater = UpdaterController()
     private let audioEngine = AudioTapEngine()

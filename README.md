@@ -56,7 +56,7 @@
 
 歌词停稳后与图标和左侧应用菜单各留至少 12 pt。开合过程中若系统短暂读不到菜单位置或报告空间不足，会保留上一帧，避免闪烁。持续 150 毫秒仍放不下整句时，歌词才会隐藏，空间恢复后淡入。菜单栏隐藏、持续无法读取菜单边界或可用宽度不足 32 pt 时也会隐藏。
 
-菜单栏歌词需要带刘海的内建屏幕。已在网易云音乐 3.1.15 和 `media-control` 0.7.6 上验证。DockWater 使用系统播放进度和网易云本地曲目库匹配歌曲，仅凭数字歌曲 ID 向网易云请求定时文本，不发送音频，也不保存歌词文件。
+菜单栏歌词需要带刘海的内建屏幕。已在网易云音乐 3.1.15 和 `media-control` 0.7.6 上验证。DockWater 优先从网易云本地播放队列按歌名、歌手、专辑和时长匹配歌曲。队列不可读或找不到当前歌曲时，再查本地曲目库。如果同一组信息对应多个歌曲编号，只显示歌名，避免串词。仅凭数字歌曲 ID 向网易云请求定时文本，不发送音频，也不保存歌词文件。
 
 ## 自动更新
 - 更新源：`https://github.com/PhosAQy/DockWater/releases/latest/download/appcast.xml`
@@ -99,7 +99,7 @@ swiftc -target arm64-apple-macosx14.0 scripts/verify-lyrics.swift \
 ./scripts/release.sh --dry-run
 
 # 正式发版（自动校验真实文件名 appcast.xml、裸请求 HTTP 200 及取消重复排队的 CI）
-./scripts/release.sh --version 0.1.19 --build 20 --notes-file notes.md
+./scripts/release.sh --version 0.1.20 --build 21 --notes-file notes.md
 ```
 
 > 提示：不要在 `gh release create` 中使用 `appcast-X.Y.Z.xml#appcast.xml` 写法（`#` 只会改 label 不会改真实文件名）。`scripts/release.sh` 已强制校验资产真实文件名为 `appcast.xml` 且最终返回 `HTTP 200`。

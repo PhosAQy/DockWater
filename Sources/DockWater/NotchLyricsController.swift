@@ -745,7 +745,11 @@ final class NotchLyricsController {
                         try? await Task.sleep(for: .seconds(2))
                         if Task.isCancelled { return }
                     } else {
-                        self?.onStatus(error is NetEaseLyrics.Failure ? "未匹配到歌词 · 显示歌名" : "加载失败 · 显示歌名")
+                        if case NetEaseLyrics.Failure.unmatched = error {
+                            self?.onStatus("未匹配到歌曲 · 显示歌名")
+                        } else {
+                            self?.onStatus("歌词加载失败 · 显示歌名")
+                        }
                     }
                 }
             }
